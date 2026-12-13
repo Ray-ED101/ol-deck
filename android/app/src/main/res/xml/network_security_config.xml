@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  v0.1 talks plain HTTP to the rayed. deck agent on the home LAN only
+  This app talks plain HTTP to the ol. deck agent on the home LAN only
   (see README: never port-forward it, never use it on untrusted Wi-Fi).
   The PC address is typed by the user, so the domain cannot be pinned here;
   the app itself only ever connects to that one paired address.

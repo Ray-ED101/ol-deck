@@ -108,7 +108,7 @@ object JsonParsing {
     private fun jsonObject(body: String): JSONObject = try {
         JSONObject(body)
     } catch (e: JSONException) {
-        throw AgentException("The PC did not answer like a rayed. deck agent.", e)
+        throw AgentException("The PC did not answer like an ol. deck agent.", e)
     }
 
     private fun Double.finite(): Double = if (isFinite()) this else 0.0

@@ -12,14 +12,14 @@ android {
         applicationId = "com.rayed.deck"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 3
+        versionName = "0.2.1"
     }
 
     buildTypes {
         release {
             // Optimized build for a smooth always-on panel. Signed with the
-            // debug key in v0.1 (personal sideload, not a store release), so
+            // debug key (personal sideload, not a store release), so
             // later personal builds install over it keeping the pairing.
             isMinifyEnabled = true
             isShrinkResources = true
@@ -53,6 +53,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core:1.13.1")
+    implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")

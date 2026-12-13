@@ -1,10 +1,15 @@
 package com.rayed.deck
 
+import com.rayed.deck.net.AgentAddress
 import com.rayed.deck.net.AgentException
 import com.rayed.deck.net.JsonParsing
+import com.rayed.deck.net.VolumeCoalescer
 import com.rayed.deck.net.isValidPairingCode
 import com.rayed.deck.net.normalizeAddress
+import com.rayed.deck.net.parseHostPort
+import com.rayed.deck.net.prefillAddress
 import com.rayed.deck.util.Format
+import com.rayed.deck.util.isValidFirstName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -168,5 +173,141 @@ class JsonParsingTests {
         assertNull(JsonParsing.parseError("nope"))
         assertEquals("Chrome opened", JsonParsing.parseMessage("""{"ok":true,"message":"Chrome opened"}"""))
         assertEquals("", JsonParsing.parseMessage("{}"))
+    }
+}
+
+class HostPortTests {
+
+    @Test
+    fun `separate ip and port boxes`() {
+        assertEquals(AgentAddress("192.168.0.10", 8767), parseHostPort("192.168.0.10", "8767"))
+        assertEquals(AgentAddress("192.168.0.10", 8767), parseHostPort(" 192.168.0.10 ", " 8767 "))
+        assertEquals(AgentAddress("desk-pc", 9000), parseHostPort("desk-pc", "9000"))
+        assertEquals(AgentAddress("10.0.0.2", 1), parseHostPort("10.0.0.2", "1"))
+        assertEquals(AgentAddress("10.0.0.2", 65535), parseHostPort("10.0.0.2", "65535"))
+        assertEquals("http://192.168.0.10:8767", parseHostPort("192.168.0.10", "8767")?.baseUrl)
+    }
+
+    @Test
+    fun `host box holds only a host`() {
+        listOf(
+            "",
+            "http://192.168.0.10",
+            "192.168.0.10:8767",
+            "192.168.0.10/api",
+            "user@192.168.0.10",
+            "192.168.0.10?x=1",
+            "192.168.0.999",
+            "192.168.0",
+            "a b",
+        ).forEach { assertNull(it, parseHostPort(it, "8767")) }
+    }
+
+    @Test
+    fun `port must be a real port`() {
+        listOf("", "0", "65536", "70000", "abc", "-1", "87 67", "8767.0")
+            .forEach { assertNull(it, parseHostPort("192.168.0.10", it)) }
+    }
+
+    @Test
+    fun `prefill is the last address, or the v0_1 pairing`() {
+        // After unpairing: the last IP and port, not blank boxes.
+        assertEquals(
+            AgentAddress("192.168.0.10", 9000),
+            prefillAddress("192.168.0.10", 9000, null),
+        )
+        // A v0.1 install stored only the combined address.
+        assertEquals(
+            AgentAddress("192.168.0.10", 8767),
+            prefillAddress(null, 0, "http://192.168.0.10:8767"),
+        )
+        // The last address wins, and unusable stored values fall back.
+        assertEquals(
+            AgentAddress("10.0.0.2", 9000),
+            prefillAddress("10.0.0.2", 9000, "http://192.168.0.10:8767"),
+        )
+        assertEquals(
+            AgentAddress("192.168.0.10", 8767),
+            prefillAddress("not a host", 0, "http://192.168.0.10:8767"),
+        )
+        assertNull(prefillAddress(null, 0, null))
+        assertNull(prefillAddress(null, 0, "https://192.168.0.10:8767"))
+    }
+}
+
+class FirstNameTests {
+
+    @Test
+    fun `real names pass as typed`() {
+        listOf(
+            "Alex",
+            "  Alex  ",
+            "Mary Jane",
+            "Mary  Jane",
+            "Anne-Marie",
+            "O'Brien",
+            "Zo\u00eb",
+            "\u0141ukasz",
+            "a".repeat(30),
+        ).forEach { assertTrue(it, isValidFirstName(it)) }
+    }
+
+    @Test
+    fun `blank overlong and control characters are rejected`() {
+        listOf(
+            "",
+            "   ",
+            "123",
+            "---",
+            "a".repeat(31),
+            // Over the limit as typed, even though its inner spacing is wide.
+            "a".repeat(28) + "  b",
+            "A\tB",
+            "A\nB",
+        ).forEach { assertFalse(it, isValidFirstName(it)) }
+    }
+}
+
+class VolumeCoalescerTests {
+
+    @Test
+    fun `first level sends at once and a flood keeps only the newest`() {
+        val coalescer = VolumeCoalescer()
+        assertEquals(10, coalescer.offer(10))
+        assertNull(coalescer.offer(20))
+        assertNull(coalescer.offer(30))
+        assertNull(coalescer.offer(42))
+        // Stale levels are never sent; the newest pending one is next.
+        assertEquals(42, coalescer.complete(10))
+        assertNull(coalescer.complete(42))
+    }
+
+    @Test
+    fun `the final level is always sent last`() {
+        val coalescer = VolumeCoalescer()
+        assertEquals(50, coalescer.offer(50))
+        assertNull(coalescer.offer(80))
+        assertNull(coalescer.offer(65))
+        assertEquals(65, coalescer.complete(50))
+        assertNull(coalescer.complete(65))
+        // Idle again, so the next drag sends immediately.
+        assertEquals(66, coalescer.offer(66))
+    }
+
+    @Test
+    fun `dragging back to the level in flight needs no follow up`() {
+        val coalescer = VolumeCoalescer()
+        assertEquals(40, coalescer.offer(40))
+        assertNull(coalescer.offer(70))
+        assertNull(coalescer.offer(40))
+        assertNull(coalescer.complete(40))
+    }
+
+    @Test
+    fun `levels are clamped`() {
+        val coalescer = VolumeCoalescer()
+        assertEquals(100, coalescer.offer(140))
+        assertNull(coalescer.offer(-5))
+        assertEquals(0, coalescer.complete(100))
     }
 }

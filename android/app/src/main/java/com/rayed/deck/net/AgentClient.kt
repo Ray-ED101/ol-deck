@@ -15,7 +15,7 @@ class AgentException(message: String, cause: Throwable? = null) : Exception(mess
 
 /**
  * The whole network surface: one paired home-LAN agent, protocol v1, plain
- * HTTP in v0.1 (documented in the README; never port-forward the agent).
+ * HTTP (documented in the README; never port-forward the agent).
  * Blocking calls; the UI runs them on an IO dispatcher. No third-party HTTP
  * library, no cloud, no telemetry.
  */

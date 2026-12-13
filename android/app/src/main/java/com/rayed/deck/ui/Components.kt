@@ -31,29 +31,46 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
+import com.rayed.deck.util.MemoryLevel
 
-// Approved mockup palette: absolute black, ink-tinted cards, rayed. blue.
+// Approved mockup palette: absolute black, ink-tinted cards, brand blue.
 val DeckBlue = Color(0xFF2997FF)
 val DeckGreen = Color(0xFF30D158)
 val DeckPink = Color(0xFFFF375F)
+// The same system-colour family as the blue, green and pink above, so a
+// warning belongs on the panel instead of shouting in a foreign accent.
+val DeckAmber = Color(0xFFFF9F0A)
+val DeckRed = Color(0xFFFF453A)
 val CardFill = Color(0xFF121218)
 val CardBorder = Color(0x1FFFFFFF)
 val TextMuted = Color(0xFF8E8E99)
 val TextSoft = Color(0xFFC7C7CF)
 
+/** Memory colour for a level decided in util/PanelLogic.kt. CPU stays blue. */
+fun memoryColor(level: MemoryLevel): Color = when (level) {
+    MemoryLevel.NORMAL -> DeckGreen
+    MemoryLevel.HIGH -> DeckAmber
+    MemoryLevel.CRITICAL -> DeckRed
+}
+
+/** "<name>. deck" with the blue dot; "ol" until the user gives a first name. */
 @Composable
-fun Wordmark() {
+fun Wordmark(firstName: String? = null, fontSize: TextUnit = 19.sp) {
     Text(
         buildAnnotatedString {
-            withStyle(SpanStyle(color = Color.White)) { append("rayed") }
+            withStyle(SpanStyle(color = Color.White)) { append(firstName ?: "ol") }
             withStyle(SpanStyle(color = DeckBlue)) { append(".") }
             withStyle(SpanStyle(color = TextMuted, fontWeight = FontWeight.SemiBold)) {
                 append(" deck")
             }
         },
-        fontSize = 19.sp,
+        fontSize = fontSize,
         fontWeight = FontWeight.ExtraBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -85,9 +102,9 @@ fun CardLabel(text: String) {
 }
 
 @Composable
-fun BigPercent(value: String) {
+fun BigPercent(value: String, color: Color = Color.White) {
     Row(verticalAlignment = Alignment.Bottom) {
-        Text(value, color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        Text(value, color = color, fontSize = 34.sp, fontWeight = FontWeight.Bold)
         Text(
             "%",
             color = TextMuted,
@@ -110,11 +127,16 @@ fun SubText(text: String) {
 }
 
 @Composable
-fun MeterBar(fraction: Float, color: Color, modifier: Modifier = Modifier) {
+fun MeterBar(
+    fraction: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+    barHeight: Dp = 6.dp,
+) {
     Box(
         modifier
             .fillMaxWidth()
-            .height(6.dp)
+            .height(barHeight)
             .clip(CircleShape)
             .background(Color(0x1AFFFFFF)),
     ) {
@@ -137,7 +159,17 @@ fun Sparkline(
     maxValue: Double? = null,
 ) {
     Canvas(modifier) {
-        if (values.size < 2) return@Canvas
+        if (values.size < 2) {
+            // Nothing to plot yet, but the card still shows where the
+            // history will live instead of a blank half.
+            drawLine(
+                color.copy(alpha = 0.35f),
+                Offset(0f, size.height - 1f),
+                Offset(size.width, size.height - 1f),
+                strokeWidth = 2.5f,
+            )
+            return@Canvas
+        }
         val top = (maxValue ?: values.max()).coerceAtLeast(1.0)
         val stepX = size.width / (values.size - 1)
         fun point(index: Int): Offset {
@@ -200,14 +232,14 @@ fun MediaButton(
     val ink = if (primary) Color.Black else Color.White
     Box(
         Modifier
-            .size(if (primary) 42.dp else 36.dp)
+            .size(if (primary) 48.dp else 40.dp)
             .alpha(if (enabled) 1f else 0.35f)
             .clip(CircleShape)
             .background(if (primary) Color.White else Color(0x14FFFFFF))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(16.dp)) {
+        Canvas(Modifier.size(17.dp)) {
             val w = size.width
             val h = size.height
             fun triangle(left: Float, right: Float) {

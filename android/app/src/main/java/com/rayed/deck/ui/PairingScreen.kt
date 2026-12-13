@@ -10,10 +10,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,42 +34,71 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rayed.deck.model.Pairing
+import com.rayed.deck.net.AgentAddress
 import com.rayed.deck.net.AgentClient
 import com.rayed.deck.net.AgentException
+import com.rayed.deck.net.DEFAULT_PORT
 import com.rayed.deck.net.isValidPairingCode
-import com.rayed.deck.net.normalizeAddress
+import com.rayed.deck.net.parseHostPort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Portrait setup screens (first name, pairing) share this scrollable,
+ * keyboard-aware column; only the panel itself is landscape.
+ */
 @Composable
-fun PairingScreen(onPaired: (Pairing) -> Unit) {
-    var address by remember { mutableStateOf("") }
+fun SetupColumn(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.widthIn(max = 420.dp).fillMaxWidth()) { content() }
+        }
+    }
+}
+
+@Composable
+fun PairingScreen(
+    firstName: String,
+    initial: AgentAddress?,
+    onPaired: (Pairing) -> Unit,
+) {
+    // Prefilled with the last IP and port paired with, never the code.
+    var host by remember { mutableStateOf(initial?.host.orEmpty()) }
+    var port by remember { mutableStateOf((initial?.port ?: DEFAULT_PORT).toString()) }
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun pair() {
-        val baseUrl = normalizeAddress(address)
+        val address = parseHostPort(host, port)
         when {
-            baseUrl == null -> error =
-                "That does not look like a PC address. Use the one printed by the agent, " +
-                "like 192.168.0.10"
-            !isValidPairingCode(code) -> error = "Enter the 6-digit code printed on the PC."
+            address == null -> error =
+                "That does not look like a PC address. Use the IP and port shown " +
+                "by the agent, like 192.168.0.10 and 8767."
+            !isValidPairingCode(code) -> error = "Enter the 6-digit code shown on the PC."
             else -> {
                 busy = true
                 error = null
                 scope.launch {
                     try {
                         val (token, hostName) = withContext(Dispatchers.IO) {
-                            AgentClient(baseUrl).pair(code, Build.MODEL ?: "Android")
+                            AgentClient(address.baseUrl).pair(code, Build.MODEL ?: "Android")
                         }
-                        onPaired(Pairing(baseUrl, token, hostName))
+                        onPaired(Pairing(address.baseUrl, token, hostName))
                     } catch (e: AgentException) {
                         error = e.message
                     } finally {
@@ -76,97 +109,118 @@ fun PairingScreen(onPaired: (Pairing) -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black).padding(24.dp)) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 28.dp)) {
-                Wordmark()
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    "Pair with your PC",
-                    color = Color.White,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Run RayedDeckAgent.exe on the PC, keep both devices on the same " +
-                        "home Wi-Fi, then enter the address and 6-digit code it prints.",
-                    color = TextMuted,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Home network only. v0.1 uses plain HTTP on your LAN, so never " +
-                        "port-forward the agent or pair on untrusted Wi-Fi.",
-                    color = TextMuted,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-            }
-            DeckCard(Modifier.width(340.dp)) {
-                CardLabel("PC address")
-                Spacer(Modifier.height(6.dp))
-                DeckField(
-                    value = address,
-                    onValueChange = { address = it },
-                    placeholder = "192.168.0.10",
-                    keyboardType = KeyboardType.Uri,
-                    enabled = !busy,
-                )
-                Spacer(Modifier.height(14.dp))
-                CardLabel("Pairing code")
-                Spacer(Modifier.height(6.dp))
-                DeckField(
-                    value = code,
-                    onValueChange = { input -> code = input.filter { it.isDigit() }.take(6) },
-                    placeholder = "123456",
-                    keyboardType = KeyboardType.NumberPassword,
-                    enabled = !busy,
-                )
-                if (error != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(error.orEmpty(), color = DeckPink, fontSize = 12.sp, lineHeight = 16.sp)
+    SetupColumn {
+        Wordmark(firstName)
+        Spacer(Modifier.height(18.dp))
+        Text(
+            "Pair with your PC",
+            color = Color.White,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Run the ol. deck agent on the PC, keep both devices on the same " +
+                "home Wi-Fi, then enter the IP, port and 6-digit code it shows.",
+            color = TextMuted,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+        )
+        Spacer(Modifier.height(20.dp))
+        DeckCard(Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    CardLabel("PC IP address")
+                    Spacer(Modifier.height(6.dp))
+                    DeckField(
+                        value = host,
+                        onValueChange = { host = it },
+                        placeholder = "192.168.0.10",
+                        keyboardType = KeyboardType.Uri,
+                        enabled = !busy,
+                    )
                 }
-                Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = ::pair,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DeckBlue,
-                        contentColor = Color.White,
-                        disabledContainerColor = Color(0xFF1C1C22),
-                        disabledContentColor = TextMuted,
-                    ),
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.height(18.dp).width(18.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    Text(
-                        if (busy) "Pairing…" else "Pair",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
+                Column(Modifier.width(104.dp)) {
+                    CardLabel("Port")
+                    Spacer(Modifier.height(6.dp))
+                    DeckField(
+                        value = port,
+                        onValueChange = { input ->
+                            port = input.filter { it.isDigit() }.take(5)
+                        },
+                        placeholder = DEFAULT_PORT.toString(),
+                        keyboardType = KeyboardType.Number,
+                        enabled = !busy,
                     )
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            CardLabel("Pairing code")
+            Spacer(Modifier.height(6.dp))
+            DeckField(
+                value = code,
+                onValueChange = { input -> code = input.filter { it.isDigit() }.take(6) },
+                placeholder = "123456",
+                keyboardType = KeyboardType.NumberPassword,
+                enabled = !busy,
+            )
+            if (error != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(error.orEmpty(), color = DeckPink, fontSize = 12.sp, lineHeight = 16.sp)
+            }
+            Spacer(Modifier.height(16.dp))
+            PrimaryButton(
+                title = if (busy) "Pairing\u2026" else "Pair",
+                busy = busy,
+                enabled = !busy,
+                onClick = ::pair,
+            )
         }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "Home network only. The agent uses plain HTTP on your LAN, so never " +
+                "port-forward it or pair on untrusted Wi-Fi.",
+            color = TextMuted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+        )
     }
 }
 
 @Composable
-private fun DeckField(
+fun PrimaryButton(title: String, busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = DeckBlue,
+            contentColor = Color.White,
+            disabledContainerColor = Color(0xFF1C1C22),
+            disabledContentColor = TextMuted,
+        ),
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.dp,
+                modifier = Modifier.height(18.dp).width(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun DeckField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
     keyboardType: KeyboardType,
     enabled: Boolean,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
 ) {
     OutlinedTextField(
         value = value,
@@ -174,7 +228,10 @@ private fun DeckField(
         placeholder = { Text(placeholder, color = TextMuted) },
         singleLine = true,
         enabled = enabled,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboardType,
+            capitalization = capitalization,
+        ),
         shape = RoundedCornerShape(13.dp),
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(

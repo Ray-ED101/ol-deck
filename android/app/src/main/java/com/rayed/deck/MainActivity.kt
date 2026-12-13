@@ -1,5 +1,6 @@
 package com.rayed.deck
 
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -23,6 +24,17 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        setContent { DeckApp(PairingStore(this)) }
+        val store = PairingStore(this)
+        // Typing screens are portrait, the panel is landscape. Pick the
+        // right one before the first frame; DeckApp keeps it in sync as
+        // the user moves between screens, and configChanges in the
+        // manifest means rotating never recreates the activity or its state.
+        requestedOrientation =
+            if (store.firstName() != null && store.load() != null) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        setContent { DeckApp(store) }
     }
 }

@@ -50,12 +50,16 @@ data class DeckState(
 data class Pairing(val baseUrl: String, val token: String, val hostName: String)
 
 /** A fixed agent action as shown on the panel. Ids are the agent's allowlist. */
-data class DeckAction(val id: String, val title: String, val subtitle: String, val letter: String)
+data class DeckAction(val id: String, val title: String, val subtitle: String)
 
 object Actions {
     const val CHROME = "chrome"
     const val VSCODE = "vscode"
     const val FILES = "files"
+    const val PREMIERE = "premiere"
+    const val TASK_MANAGER = "task-manager"
+    const val SETTINGS = "settings"
+    const val MUTE_VOLUME = "mute-volume"
     const val LOCK_PC = "lock-pc"
     const val MEDIA_PREVIOUS = "media-previous"
     const val MEDIA_PLAY_PAUSE = "media-play-pause"
@@ -63,21 +67,21 @@ object Actions {
 
     /** The four Home shortcuts from the approved mockup. */
     val homeShortcuts = listOf(
-        DeckAction(CHROME, "Chrome", "Open browser", "C"),
-        DeckAction(VSCODE, "VS Code", "Start coding", "V"),
-        DeckAction(FILES, "Files", "File Explorer", "F"),
-        DeckAction(LOCK_PC, "Lock PC", "Secure Windows", "L"),
+        DeckAction(CHROME, "Chrome", "Open browser"),
+        DeckAction(VSCODE, "VS Code", "Start coding"),
+        DeckAction(FILES, "Files", "File Explorer"),
+        DeckAction(LOCK_PC, "Lock PC", "Secure Windows"),
     )
 
-    /** Every real v0.1 control, and nothing the agent cannot do. */
+    /** Every real control, and nothing the agent cannot do. */
     val controls = listOf(
-        DeckAction(CHROME, "Chrome", "Open browser", "C"),
-        DeckAction(VSCODE, "VS Code", "Start coding", "V"),
-        DeckAction(FILES, "Files", "File Explorer", "F"),
-        DeckAction("premiere", "Premiere", "Edit video", "P"),
-        DeckAction("task-manager", "Task Manager", "Processes on the PC", "T"),
-        DeckAction("settings", "Settings", "Windows settings", "S"),
-        DeckAction("mute-volume", "Mute", "Toggle PC sound", "M"),
-        DeckAction(LOCK_PC, "Lock PC", "Secure Windows", "L"),
+        DeckAction(CHROME, "Chrome", "Open browser"),
+        DeckAction(VSCODE, "VS Code", "Start coding"),
+        DeckAction(FILES, "Files", "File Explorer"),
+        DeckAction(PREMIERE, "Premiere", "Edit video"),
+        DeckAction(TASK_MANAGER, "Task Manager", "Processes on the PC"),
+        DeckAction(SETTINGS, "Settings", "Windows settings"),
+        DeckAction(MUTE_VOLUME, "Mute", "Toggle PC sound"),
+        DeckAction(LOCK_PC, "Lock PC", "Secure Windows"),
     )
 }
