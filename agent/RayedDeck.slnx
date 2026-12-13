@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RayedDeck.Agent/RayedDeck.Agent.csproj" />
+    <Project Path="src/RayedDeck.Core/RayedDeck.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RayedDeck.Tests/RayedDeck.Tests.csproj" />
+  </Folder>
+</Solution>
