@@ -1,0 +1,172 @@
+package com.rayed.deck
+
+import com.rayed.deck.net.AgentException
+import com.rayed.deck.net.JsonParsing
+import com.rayed.deck.net.isValidPairingCode
+import com.rayed.deck.net.normalizeAddress
+import com.rayed.deck.util.Format
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class AddressTests {
+
+    @Test
+    fun `bare address gets the agent port`() {
+        assertEquals("http://192.168.0.10:8767", normalizeAddress("192.168.0.10"))
+        assertEquals("http://192.168.0.10:8767", normalizeAddress(" 192.168.0.10 "))
+        assertEquals("http://rayed-pc:8767", normalizeAddress("rayed-pc"))
+    }
+
+    @Test
+    fun `explicit port and http prefix are kept`() {
+        assertEquals("http://192.168.0.10:8767", normalizeAddress("192.168.0.10:8767"))
+        assertEquals(
+            "http://192.168.0.10:8767",
+            normalizeAddress("http://192.168.0.10:8767/"),
+        )
+        assertEquals("http://10.0.0.2:9000", normalizeAddress("10.0.0.2:9000"))
+    }
+
+    @Test
+    fun `paths credentials queries and bad hosts are rejected`() {
+        listOf(
+            "",
+            "https://192.168.0.10:8767",
+            "192.168.0.10:8767/api",
+            "user@192.168.0.10",
+            "192.168.0.10?x=1",
+            "192.168.0.999",
+            "192.168.0",
+            "192.168..10",
+            "192.168.0.10:0",
+            "192.168.0.10:70000",
+            "192.168.0.10:abc",
+            "a b",
+        ).forEach { assertNull(it, normalizeAddress(it)) }
+    }
+
+    @Test
+    fun `pairing code is exactly six digits`() {
+        assertTrue(isValidPairingCode("123456"))
+        assertFalse(isValidPairingCode("12345"))
+        assertFalse(isValidPairingCode("1234567"))
+        assertFalse(isValidPairingCode("12a456"))
+        assertFalse(isValidPairingCode(""))
+    }
+}
+
+class FormatTests {
+
+    @Test
+    fun bytes() {
+        assertEquals("512 B", Format.bytes(512))
+        assertEquals("1.0 KB", Format.bytes(1024))
+        assertEquals("9.8 GB", Format.bytes((9.8 * 1024 * 1024 * 1024).toLong()))
+        assertEquals("182 GB", Format.bytes(182L * 1024 * 1024 * 1024))
+    }
+
+    @Test
+    fun `network rate is megabits`() {
+        assertEquals("48.0", Format.megabitsPerSecond(6_000_000.0))
+        assertEquals("0.80", Format.megabitsPerSecond(100_000.0))
+        assertEquals("800", Format.megabitsPerSecond(100_000_000.0))
+        assertEquals("0.00", Format.megabitsPerSecond(-5.0))
+    }
+
+    @Test
+    fun uptime() {
+        assertEquals("0m", Format.uptime(0))
+        assertEquals("42m", Format.uptime(42 * 60))
+        assertEquals("6h 24m", Format.uptime(6 * 3600 + 24 * 60))
+        assertEquals("2d 3h", Format.uptime(2 * 86400 + 3 * 3600))
+    }
+
+    @Test
+    fun `percent and fraction clamp`() {
+        assertEquals("34", Format.percent(34.4))
+        assertEquals("100", Format.percent(140.0))
+        assertEquals("0", Format.percent(-2.0))
+        assertEquals(0f, Format.fraction(5, 0))
+        assertEquals(1f, Format.fraction(20, 10))
+        assertEquals(0.5f, Format.fraction(5, 10))
+    }
+}
+
+class JsonParsingTests {
+
+    private val state = """
+        {
+          "hostName": "RAYED-PC",
+          "uptimeSeconds": 23040,
+          "cpuPercent": 34.5,
+          "cpuHistory": [10.0, 20.0, 34.5],
+          "memory": {"totalBytes": 17179869184, "usedBytes": 10522669875},
+          "network": {
+            "downBytesPerSecond": 6000000.0,
+            "upBytesPerSecond": 1200000.0,
+            "historyDownBytesPerSecond": [100.0, 6000000.0]
+          },
+          "disks": [{"name": "C:", "label": "Windows",
+                     "totalBytes": 512110190592, "freeBytes": 195000000000}],
+          "processes": [{"name": "chrome", "cpuPercent": 12.0, "memoryBytes": 900000000}],
+          "volume": {"available": true, "level": 64, "muted": false},
+          "media": {"available": true, "title": null, "artist": null, "isPlaying": false},
+          "actions": [{"id": "chrome", "available": true},
+                      {"id": "premiere", "available": false}]
+        }
+    """.trimIndent()
+
+    @Test
+    fun `full state parses with honest empty media`() {
+        val parsed = JsonParsing.parseState(state)
+        assertEquals("RAYED-PC", parsed.hostName)
+        assertEquals(34.5, parsed.cpuPercent, 0.001)
+        assertEquals(3, parsed.cpuHistory.size)
+        assertEquals("C:", parsed.disks.single().name)
+        assertEquals("chrome", parsed.processes.single().name)
+        assertEquals(64, parsed.volume.level)
+        assertNull(parsed.media.title)
+        assertTrue(parsed.isAvailable("chrome"))
+        assertFalse(parsed.isAvailable("premiere"))
+        assertFalse(parsed.isAvailable("not-a-real-action"))
+    }
+
+    @Test
+    fun `out of range numbers are clamped not drawn`() {
+        val parsed = JsonParsing.parseState(
+            state
+                .replace("\"cpuPercent\": 34.5", "\"cpuPercent\": 400.0")
+                .replace("\"level\": 64", "\"level\": 900"),
+        )
+        assertEquals(100.0, parsed.cpuPercent, 0.001)
+        assertEquals(100, parsed.volume.level)
+    }
+
+    @Test
+    fun `broken responses fail with a usable message`() {
+        listOf("not json", "{}", """{"hostName": 1}""").forEach { body ->
+            try {
+                JsonParsing.parseState(body)
+                fail("expected AgentException for: $body")
+            } catch (e: AgentException) {
+                assertTrue(e.message.orEmpty().isNotBlank())
+            }
+        }
+    }
+
+    @Test
+    fun `pair and error shapes`() {
+        val (token, host) =
+            JsonParsing.parsePairResponse("""{"token":"abc","hostName":"RAYED-PC"}""")
+        assertEquals("abc", token)
+        assertEquals("RAYED-PC", host)
+        assertEquals("Wrong code", JsonParsing.parseError("""{"error":"Wrong code"}"""))
+        assertNull(JsonParsing.parseError("nope"))
+        assertEquals("Chrome opened", JsonParsing.parseMessage("""{"ok":true,"message":"Chrome opened"}"""))
+        assertEquals("", JsonParsing.parseMessage("{}"))
+    }
+}
