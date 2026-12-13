@@ -33,6 +33,14 @@ public static class CpuMath
         return ClampPercent(100.0 * cpuDelta.TotalMilliseconds / elapsed.TotalMilliseconds / processorCount);
     }
 
+    /// <summary>
+    /// Headline CPU from the % Processor Utility counter — the frequency-scaled
+    /// metric Task Manager shows. Utility legitimately exceeds 100 while the
+    /// CPU boosts above its base clock; Task Manager caps its headline at 100,
+    /// so this does too. Garbage readings (NaN, negatives) read as 0.
+    /// </summary>
+    public static double UtilityPercent(double rawUtility) => ClampPercent(rawUtility);
+
     public static double ClampPercent(double value) =>
         double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 100);
 

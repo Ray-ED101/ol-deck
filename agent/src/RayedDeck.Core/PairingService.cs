@@ -14,13 +14,15 @@ public enum PairAttempt
 
 /// <summary>
 /// Owns the current 6-digit pairing code. Codes are cryptographically random,
-/// expire after 15 minutes, are single-use, and rotate after 5 failed
-/// attempts. Every rotation raises <see cref="CodeChanged"/> so the console
-/// can print the new code.
+/// expire after 10 minutes, are single-use, and rotate after 5 failed
+/// attempts. An expired code stays expired until the user asks for a new one
+/// in the agent window — it never regenerates itself, or expiry would mean
+/// nothing. Every rotation raises <see cref="CodeChanged"/> so the window
+/// always shows the code that is actually in force.
 /// </summary>
 public sealed class PairingService
 {
-    public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(10);
     public const int MaxFailedAttempts = 5;
 
     private readonly object _gate = new();
@@ -38,32 +40,54 @@ public sealed class PairingService
 
     public event Action<PairingCodeInfo>? CodeChanged;
 
-    /// <summary>The current code, rotating first if it has expired.</summary>
+    /// <summary>The current code, exactly as it stands. Reading it never
+    /// rotates anything; check <see cref="IsExpired"/> before showing it.</summary>
     public PairingCodeInfo Current
     {
         get
         {
-            PairingCodeInfo? rotated = null;
-            PairingCodeInfo current;
             lock (_gate)
             {
-                if (_clock() >= _current.ExpiresAt)
-                {
-                    rotated = RotateLocked();
-                }
-
-                current = _current;
+                return _current;
             }
-
-            Notify(rotated);
-            return current;
         }
+    }
+
+    /// <summary>True once the current code's 10 minutes are up. It stays
+    /// expired (and unusable) until <see cref="Regenerate"/> is called.</summary>
+    public bool IsExpired
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _clock() >= _current.ExpiresAt;
+            }
+        }
+    }
+
+    /// <summary>Replaces the current code with a fresh one, valid for the
+    /// next 10 minutes. The old code stops working immediately, whether or
+    /// not it had expired, and the failed-attempt counter resets.</summary>
+    public PairingCodeInfo Regenerate()
+    {
+        PairingCodeInfo fresh;
+        lock (_gate)
+        {
+            fresh = RotateLocked();
+        }
+
+        Notify(fresh);
+        return fresh;
     }
 
     /// <summary>
     /// Checks a submitted code in constant time. A correct code is consumed
     /// (a fresh code is generated for the next pairing); the fifth wrong
     /// code also rotates it, so guessing never gets more than five tries.
+    /// An expired code pairs with nothing and does not rotate or count
+    /// attempts, so network traffic can never mint a fresh code — only the
+    /// person at the PC can, with <see cref="Regenerate"/>.
     /// </summary>
     public PairAttempt TryPair(string code)
     {
@@ -73,10 +97,9 @@ public sealed class PairingService
         {
             if (_clock() >= _current.ExpiresAt)
             {
-                rotated = RotateLocked();
+                result = PairAttempt.InvalidCode;
             }
-
-            if (CryptographicOperations.FixedTimeEquals(
+            else if (CryptographicOperations.FixedTimeEquals(
                     Encoding.UTF8.GetBytes(code),
                     Encoding.UTF8.GetBytes(_current.Code)))
             {

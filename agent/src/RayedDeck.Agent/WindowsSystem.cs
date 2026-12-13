@@ -41,12 +41,15 @@ internal static class WindowsSystem
     }
 
     /// <summary>
-    /// The addresses the phone can plausibly reach: private IPv4s on adapters
-    /// that are up, falling back to any non-loopback IPv4.
+    /// The addresses the phone can plausibly reach, with the real
+    /// home-network one picked out: private IPv4s on adapters that are up,
+    /// the adapter with a default gateway first (see Core's
+    /// <see cref="NetworkAddresses"/> for the choice itself). Virtual
+    /// adapters are reported too, labelled by name, just not promoted.
     /// </summary>
-    public static IReadOnlyList<string> LocalIPv4Addresses()
+    public static SelectedAddresses LocalAddresses()
     {
-        var all = new List<IPAddress>();
+        var addresses = new List<AdapterAddress>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (nic.OperationalStatus != OperationalStatus.Up ||
@@ -55,14 +58,33 @@ internal static class WindowsSystem
                 continue;
             }
 
-            all.AddRange(nic.GetIPProperties().UnicastAddresses
-                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
-                .Select(a => a.Address));
+            IPInterfaceProperties properties;
+            try
+            {
+                properties = nic.GetIPProperties();
+            }
+            catch (NetworkInformationException)
+            {
+                continue; // Adapter vanished while we looked.
+            }
+
+            // A default gateway is what separates the connection to the
+            // router from host-only virtual switches and bridges.
+            var hasGateway = properties.GatewayAddresses.Any(g =>
+                g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                !g.Address.Equals(IPAddress.Any));
+            foreach (var unicast in properties.UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    addresses.Add(new AdapterAddress(
+                        nic.Name, unicast.Address.ToString(),
+                        IsPrivate(unicast.Address), hasGateway));
+                }
+            }
         }
 
-        var privates = all.Where(IsPrivate).ToList();
-        return (privates.Count > 0 ? privates : all)
-            .Select(a => a.ToString()).Distinct().ToList();
+        return NetworkAddresses.Select(addresses);
     }
 
     private static bool IsPrivate(IPAddress address)

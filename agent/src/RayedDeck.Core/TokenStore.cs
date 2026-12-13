@@ -26,6 +26,18 @@ public sealed class TokenStore
         _devices = Load(filePath);
     }
 
+    /// <summary>How many devices are paired, for the agent window's status.</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _devices.Count;
+            }
+        }
+    }
+
     /// <summary>Creates a token for a device and returns it. This is the only
     /// moment the raw token exists on the PC; it is never logged or stored.</summary>
     public string Issue(string deviceName)

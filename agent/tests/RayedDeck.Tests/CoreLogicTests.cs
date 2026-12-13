@@ -78,6 +78,19 @@ public class CoreLogicTests
     }
 
     [Fact]
+    public void ProcessorUtilityIsCappedAt100LikeTaskManager()
+    {
+        // Boosting above base clock pushes % Processor Utility past 100;
+        // Task Manager's headline stops at 100, and so does the panel's.
+        Assert.Equal(100, CpuMath.UtilityPercent(137.5));
+        Assert.Equal(100, CpuMath.UtilityPercent(100));
+        Assert.Equal(42.5, CpuMath.UtilityPercent(42.5));
+        Assert.Equal(0, CpuMath.UtilityPercent(0));
+        Assert.Equal(0, CpuMath.UtilityPercent(-3));
+        Assert.Equal(0, CpuMath.UtilityPercent(double.NaN));
+    }
+
+    [Fact]
     public void ProcessCpuPercentIsNormalizedByProcessorCount()
     {
         // One full core for one second on an 8-core machine = 12.5%.

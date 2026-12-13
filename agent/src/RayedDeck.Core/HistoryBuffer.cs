@@ -26,6 +26,16 @@ public sealed class HistoryBuffer
         }
     }
 
+    /// <summary>Drops every sample, e.g. when the metric behind the buffer
+    /// changes and old samples would no longer mean the same thing.</summary>
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _samples.Clear();
+        }
+    }
+
     public IReadOnlyList<double> Snapshot()
     {
         lock (_gate)

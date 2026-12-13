@@ -1,0 +1,42 @@
+<Project>
+  <!--
+    The app icon is generated at build time from GenerateAppIcon.cs (pure
+    geometry, no System.Drawing or fonts) because this repository is
+    published as UTF-8 text only: a binary .ico cannot be committed. The
+    inline task is compiled by MSBuild itself, so it works the same on
+    Windows and on the Linux CI cross-compile. The .ico lands in obj/ and
+    is never part of the source tree.
+  -->
+  <UsingTask TaskName="GenerateAppIcon"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <OutputPath ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)GenerateAppIcon.cs" />
+    </Task>
+  </UsingTask>
+
+  <!-- Incremental: only redraw the icon when its generator changes. -->
+  <Target Name="GenerateOlDeckAppIcon"
+          Inputs="$(MSBuildThisFileDirectory)GenerateAppIcon.cs"
+          Outputs="$(IntermediateOutputPath)ol-DeckAgent.ico">
+    <GenerateAppIcon OutputPath="$(IntermediateOutputPath)ol-DeckAgent.ico" />
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)ol-DeckAgent.ico" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Separate, always-run target: ApplicationIcon must be set even on an
+       incremental build where the generation above is skipped as up to
+       date. It is set here rather than in the project file because
+       IntermediateOutputPath is only known once the SDK targets load. -->
+  <Target Name="UseOlDeckAppIcon"
+          BeforeTargets="CoreCompile"
+          DependsOnTargets="GenerateOlDeckAppIcon">
+    <PropertyGroup>
+      <ApplicationIcon>$(IntermediateOutputPath)ol-DeckAgent.ico</ApplicationIcon>
+    </PropertyGroup>
+  </Target>
+</Project>

@@ -4,11 +4,20 @@
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <AssemblyName>RayedDeckAgent</AssemblyName>
+    <!-- A real window, not a terminal. Code-only WinForms cross-compiles
+         from Linux CI; WPF markup compilation does not. The ASP.NET Core
+         host runs behind the window. Project and namespace names keep their
+         v0.1 spelling; everything the user sees is ol-DeckAgent. -->
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>ol-DeckAgent</AssemblyName>
+    <AssemblyTitle>ol-DeckAgent</AssemblyTitle>
+    <Product>ol-DeckAgent</Product>
+    <Description>Home-LAN companion agent for the ol. deck Android panel.</Description>
     <RootNamespace>RayedDeck.Agent</RootNamespace>
     <!-- Required by the LibraryImport source generator; no unsafe code is written by hand. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- A console agent, not an IIS site: no web.config or static assets. -->
+    <!-- A windowed agent, not an IIS site: no web.config or static assets. -->
     <IsWebConfigDisabled>true</IsWebConfigDisabled>
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <!-- No trimming: COM and WinRT interop do not trim safely. -->
@@ -16,4 +25,11 @@
   <ItemGroup>
     <ProjectReference Include="..\RayedDeck.Core\RayedDeck.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Build-time icon generator; not part of the agent assembly. -->
+    <Compile Remove="build\GenerateAppIcon.cs" />
+    <None Include="build\GenerateAppIcon.cs" />
+    <None Include="build\AppIcon.targets" />
+  </ItemGroup>
+  <Import Project="build\AppIcon.targets" />
 </Project>

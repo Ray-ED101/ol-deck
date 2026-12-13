@@ -3,8 +3,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.1.0</Version>
+    <Version>0.2.1</Version>
     <Authors>rayed.</Authors>
-    <Product>rayed. deck</Product>
+    <Product>ol-deck</Product>
   </PropertyGroup>
 </Project>
