@@ -35,9 +35,9 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - name: Format check
-              working-directory: agent
-                      run: dotnet format RayedDeck.slnx --verify-no-changes --verbosity minimal
-                      - name: Core tests (platform-free)
+        working-directory: agent
+        run: dotnet format RayedDeck.slnx --verify-no-changes --verbosity minimal
+      - name: Core tests (platform-free)
         working-directory: agent
         run: dotnet test tests/RayedDeck.Tests -c Release
       - name: Cross-compile the Windows agent
