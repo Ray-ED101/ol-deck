@@ -11,7 +11,9 @@ internal sealed record SampleSnapshot(
     double DownBytesPerSecond,
     double UpBytesPerSecond,
     IReadOnlyList<double> HistoryDownBytesPerSecond,
-    IReadOnlyList<ProcessState> Processes);
+    IReadOnlyList<ProcessState> Processes,
+    // Null until the first process sample; its Cpu list is Processes.
+    ProcessRankings? ProcessRankings);
 
 /// <summary>
 /// Samples CPU and network every second (processes every two) in the
@@ -34,6 +36,7 @@ internal sealed class SystemSampler
     private double _downPerSecond;
     private double _upPerSecond;
     private IReadOnlyList<ProcessState> _processes = [];
+    private ProcessRankings? _processRankings;
 
     private ProcessorUtility? _utility = ProcessorUtility.TryCreate();
     private int _utilityFailures;
@@ -50,7 +53,7 @@ internal sealed class SystemSampler
             return new SampleSnapshot(
                 _cpuPercent, _cpuHistory.Snapshot(),
                 _downPerSecond, _upPerSecond, _downHistory.Snapshot(),
-                _processes);
+                _processes, _processRankings);
         }
     }
 
@@ -240,11 +243,15 @@ internal sealed class SystemSampler
 
         // CPU deltas above stay per PID, keyed on the previous sample;
         // only the resulting percents and memory are grouped, one row per
-        // app, before the top 6 are taken (see ProcessGrouping).
-        var top = ProcessGrouping.TopByApp(rows, count: 6);
+        // app, before either top 6 is taken (see ProcessGrouping). Both
+        // rankings come from this one sample, and the plain process list
+        // older phones read is the CPU ranking itself, never a second
+        // computation that could drift from it.
+        var rankings = ProcessGrouping.Rankings(rows, count: 6);
         lock (_gate)
         {
-            _processes = top;
+            _processes = rankings.Cpu;
+            _processRankings = rankings;
         }
     }
 }

@@ -2,7 +2,9 @@ using System.Runtime.InteropServices;
 
 namespace RayedDeck.Agent;
 
-/// <summary>Thin P/Invoke surface: system times, memory, media keys, lock.</summary>
+/// <summary>Thin P/Invoke surface: system times, memory, media keys, lock,
+/// sleep and display power. Fixed calls only; nothing here takes a
+/// command, a path or a caller-chosen message.</summary>
 internal static partial class Native
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -80,4 +82,151 @@ internal static partial class Native
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool LockWorkStation();
+
+    /// <summary>SYSTEM_POWER_CAPABILITIES, only the sleep flags, at their
+    /// documented offsets in a buffer comfortably larger than the whole
+    /// structure. Every field before them is one byte (BOOLEAN or BYTE,
+    /// including a four-byte spare), which is what makes the offsets
+    /// plain counts.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct PowerCapabilities
+    {
+        [FieldOffset(3)] public byte SystemS1;
+        [FieldOffset(4)] public byte SystemS2;
+        [FieldOffset(5)] public byte SystemS3;
+        [FieldOffset(25)] public byte AoAc;
+    }
+
+    // powrprof speaks BOOLEAN, one byte, not the four-byte BOOL above.
+    [LibraryImport("powrprof.dll", SetLastError = true)]
+    private static partial byte GetPwrCapabilities(out PowerCapabilities capabilities);
+
+    [LibraryImport("powrprof.dll", SetLastError = true)]
+    private static partial byte SetSuspendState(byte hibernate, byte force, byte wakeupEventsDisabled);
+
+    /// <summary>Whether this PC offers sleep at all, so the panel can say
+    /// so up front instead of offering a button that only fails. The
+    /// capabilities are asked directly rather than through
+    /// IsPwrSuspendAllowed, which only knows S1-S3 and would call a
+    /// Modern Standby (S0 low power idle) machine sleepless.</summary>
+    public static bool SuspendAllowed()
+    {
+        try
+        {
+            return GetPwrCapabilities(out var capabilities) != 0
+                && (capabilities.SystemS1 != 0 || capabilities.SystemS2 != 0
+                    || capabilities.SystemS3 != 0 || capabilities.AoAc != 0);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Sleeps the PC: suspend, never hibernate, never forced, and
+    /// wake events left enabled. On success this only returns once the
+    /// machine wakes again, so the phone sees the agent go away and finds
+    /// it again on wake; false means Windows refused and nothing
+    /// happened. There is no shutdown or restart anywhere in the agent.</summary>
+    public static bool TrySleep()
+    {
+        // SetSuspendState needs SE_SHUTDOWN_NAME enabled. A signed-in
+        // user holds that privilege but it starts disabled, so it is
+        // turned on for this call and off again afterwards, rather than
+        // left enabled in a program that listens on the network.
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0020 | 0x0008, out var token))
+        {
+            return false; // TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY
+        }
+
+        try
+        {
+            if (!LookupPrivilegeValue(null, "SeShutdownPrivilege", out var luid)
+                || !SetShutdownPrivilege(token, luid, enabled: true))
+            {
+                return false;
+            }
+
+            try
+            {
+                return SetSuspendState(0, 0, 0) != 0;
+            }
+            finally
+            {
+                _ = SetShutdownPrivilege(token, luid, enabled: false);
+            }
+        }
+        finally
+        {
+            _ = CloseHandle(token);
+        }
+    }
+
+    private static bool SetShutdownPrivilege(IntPtr token, Luid luid, bool enabled)
+    {
+        var privileges = new TokenPrivileges
+        {
+            Count = 1,
+            Luid = luid,
+            Attributes = enabled ? 0x0002u : 0u, // SE_PRIVILEGE_ENABLED
+        };
+        // AdjustTokenPrivileges can return true without having assigned
+        // everything; the last error is the part that tells the truth.
+        return AdjustTokenPrivileges(token, false, ref privileges, 0, IntPtr.Zero, IntPtr.Zero)
+            && Marshal.GetLastWin32Error() == 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint Low;
+        public int High;
+    }
+
+    /// <summary>TOKEN_PRIVILEGES with its one LUID_AND_ATTRIBUTES.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenPrivileges
+    {
+        public uint Count;
+        public Luid Luid;
+        public uint Attributes;
+    }
+
+    [LibraryImport("kernel32.dll")]
+    private static partial IntPtr GetCurrentProcess();
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(IntPtr handle);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [LibraryImport("advapi32.dll", EntryPoint = "LookupPrivilegeValueW",
+        StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool LookupPrivilegeValue(string? system, string name, out Luid luid);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AdjustTokenPrivileges(
+        IntPtr token, [MarshalAs(UnmanagedType.Bool)] bool disableAll,
+        ref TokenPrivileges newState, uint bufferLength,
+        IntPtr previousState, IntPtr returnLength);
+
+    [LibraryImport("user32.dll", EntryPoint = "SendMessageW", SetLastError = true)]
+    private static partial IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>Turns the displays off without sleeping the PC:
+    /// WM_SYSCOMMAND / SC_MONITORPOWER / 2, broadcast. The agent keeps
+    /// running, and any input at the PC — mouse, keyboard — wakes the
+    /// screens again. A broadcast has no meaningful return value, so
+    /// there is no success to report beyond having asked.</summary>
+    public static void TurnDisplayOff() =>
+        _ = SendMessage(
+            new IntPtr(0xFFFF), // HWND_BROADCAST
+            0x0112, // WM_SYSCOMMAND
+            new IntPtr(0xF170), // SC_MONITORPOWER
+            new IntPtr(2)); // display off
 }

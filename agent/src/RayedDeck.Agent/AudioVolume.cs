@@ -4,22 +4,25 @@ using RayedDeck.Core;
 namespace RayedDeck.Agent;
 
 /// <summary>
-/// Master volume of the default output device through Core Audio COM interop.
-/// Every failure (no device, COM error) degrades to "not available" instead
-/// of taking the agent down.
+/// Master volume of the default output device through Core Audio COM interop,
+/// with that same device's friendly name from its property store, so the
+/// name can never belong to a different device than the level. Every
+/// failure (no device, COM error) degrades to "not available" instead of
+/// taking the agent down, and a name Windows will not give up costs only
+/// the name, never the volume.
 /// </summary>
-internal static class AudioVolume
+internal static partial class AudioVolume
 {
     public static VolumeState State() =>
-        TryWithEndpoint(volume =>
+        TryWithEndpoint((device, volume) =>
         {
             Marshal.ThrowExceptionForHR(volume.GetMasterVolumeLevelScalar(out var scalar));
             Marshal.ThrowExceptionForHR(volume.GetMute(out var muted));
-            return new VolumeState(true, ToLevel(scalar), muted);
-        }) ?? new VolumeState(false, 0, false);
+            return new VolumeState(true, ToLevel(scalar), muted, FriendlyName(device));
+        }) ?? new VolumeState(false, 0, false, null);
 
     public static bool TrySetLevel(int level) =>
-        TryWithEndpoint(volume =>
+        TryWithEndpoint((_, volume) =>
         {
             Marshal.ThrowExceptionForHR(
                 volume.SetMasterVolumeLevelScalar(Math.Clamp(level, 0, 100) / 100f, IntPtr.Zero));
@@ -28,26 +31,79 @@ internal static class AudioVolume
 
     /// <summary>Toggles mute; returns the new muted state, or null on failure.</summary>
     public static bool? ToggleMute() =>
-        TryWithEndpoint(volume =>
+        TryWithEndpoint((_, volume) =>
         {
             Marshal.ThrowExceptionForHR(volume.GetMute(out var muted));
             Marshal.ThrowExceptionForHR(volume.SetMute(!muted, IntPtr.Zero));
             return !muted;
         });
 
+    /// <summary>PKEY_Device_FriendlyName from the device's property store
+    /// ("Speakers (Realtek(R) Audio)", a headset's name, ...), cleaned in
+    /// Core. Null on any failure at all: no store, no such property, a
+    /// value that is not a string, or nothing printable in it.</summary>
+    private static string? FriendlyName(IMMDevice device)
+    {
+        IPropertyStore? store = null;
+        try
+        {
+            // STGM_READ (0): the name is only ever read.
+            if (device.OpenPropertyStore(0, out store) != 0 || store is null)
+            {
+                return null;
+            }
+
+            var key = new PropertyKey
+            {
+                FormatId = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),
+                PropertyId = 14, // PKEY_Device_FriendlyName
+            };
+            if (store.GetValue(ref key, out var value) != 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                // VT_LPWSTR (31) is the only shape a friendly name has;
+                // anything else is not a name to guess at.
+                return value.VarType == 31 && value.Pointer != IntPtr.Zero
+                    ? Validation.CleanOutputDeviceName(Marshal.PtrToStringUni(value.Pointer))
+                    : null;
+            }
+            finally
+            {
+                // The string belongs to the property store, not to us.
+                _ = PropVariantClear(ref value);
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException
+                                       or PlatformNotSupportedException)
+        {
+            return null;
+        }
+        finally
+        {
+            Release(store);
+        }
+    }
+
+    [LibraryImport("ole32.dll")]
+    private static partial int PropVariantClear(ref PropVariant value);
+
     private static int ToLevel(float scalar) =>
         (int)Math.Round(Math.Clamp(scalar, 0f, 1f) * 100);
 
-    private static T? TryWithEndpoint<T>(Func<IAudioEndpointVolume, T> action) where T : class
+    private static T? TryWithEndpoint<T>(Func<IMMDevice, IAudioEndpointVolume, T> action) where T : class
     {
         // Boxed through object so value-returning callers share one COM path.
-        return (T?)TryWithEndpointObject(v => action(v));
+        return (T?)TryWithEndpointObject((d, v) => action(d, v));
     }
 
-    private static bool? TryWithEndpoint(Func<IAudioEndpointVolume, bool> action) =>
-        (bool?)TryWithEndpointObject(v => action(v));
+    private static bool? TryWithEndpoint(Func<IMMDevice, IAudioEndpointVolume, bool> action) =>
+        (bool?)TryWithEndpointObject((d, v) => action(d, v));
 
-    private static object? TryWithEndpointObject(Func<IAudioEndpointVolume, object?> action)
+    private static object? TryWithEndpointObject(Func<IMMDevice, IAudioEndpointVolume, object?> action)
     {
         object? enumeratorObject = null;
         IMMDevice? device = null;
@@ -63,7 +119,7 @@ internal static class AudioVolume
             Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 0, out device));
             var iid = typeof(IAudioEndpointVolume).GUID;
             Marshal.ThrowExceptionForHR(device.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out endpointObject));
-            return action((IAudioEndpointVolume)endpointObject);
+            return action(device, (IAudioEndpointVolume)endpointObject);
         }
         catch (Exception ex) when (ex is COMException or InvalidCastException or PlatformNotSupportedException)
         {
@@ -109,7 +165,7 @@ internal interface IMMDevice
     [PreserveSig]
     int Activate(ref Guid iid, int clsCtx, IntPtr activationParams,
         [MarshalAs(UnmanagedType.IUnknown)] out object instance);
-    [PreserveSig] int OpenPropertyStore(int access, out IntPtr properties);
+    [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore properties);
     [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
     [PreserveSig] int GetState(out int state);
 }
@@ -137,4 +193,38 @@ internal interface IAudioEndpointVolume
     [PreserveSig] int VolumeStepDown(IntPtr eventContext);
     [PreserveSig] int QueryHardwareSupport(out uint hardwareSupportMask);
     [PreserveSig] int GetVolumeRange(out float minDb, out float maxDb, out float incrementDb);
+}
+
+[ComImport]
+[Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IPropertyStore
+{
+    [PreserveSig] int GetCount(out uint count);
+    [PreserveSig] int GetAt(uint index, out PropertyKey key);
+    [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant value);
+    [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant value);
+    [PreserveSig] int Commit();
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct PropertyKey
+{
+    public Guid FormatId;
+    public uint PropertyId;
+}
+
+/// <summary>PROPVARIANT, only as far as reading one string needs: the type
+/// tag, then the value union as two pointers. That is the native size on
+/// both x86 and x64, and the string of a VT_LPWSTR is the first pointer.
+/// Always handed back to PropVariantClear.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct PropVariant
+{
+    public ushort VarType;
+    public ushort Reserved1;
+    public ushort Reserved2;
+    public ushort Reserved3;
+    public IntPtr Pointer;
+    public IntPtr Pointer2;
 }

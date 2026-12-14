@@ -1,13 +1,17 @@
 using System.Diagnostics;
 using Microsoft.Win32;
 using RayedDeck.Core;
+using Windows.Management.Deployment;
 
 namespace RayedDeck.Agent;
 
 /// <summary>
 /// Resolves and runs the fixed shortcut actions. Install locations are found
-/// on this PC (App Paths registry, then the usual folders); the phone only
-/// ever names an action id and supplies no path or arguments.
+/// on this PC (App Paths registry, then the usual folders, and the package
+/// list for the one Store app); the phone only ever names an action id and
+/// supplies no path or arguments. Availability is what was actually found
+/// here, re-checked every minute, never an assumption that a PC must have
+/// an app because Windows usually ships it.
 /// </summary>
 internal sealed class ShortcutLauncher
 {
@@ -22,8 +26,16 @@ internal sealed class ShortcutLauncher
 
     public bool IsAvailable(string id) => id switch
     {
+        // Windows itself, not an install: the lock, the settings scheme,
+        // the mute toggle (which still refuses honestly with no output
+        // device), the display broadcast and the media controls, which
+        // the media session runs and may still refuse for the selected
+        // app's own reasons.
         DeckActions.LockPc or DeckActions.Settings or DeckActions.MuteVolume
+            or DeckActions.DisplayOff
             or DeckActions.MediaPrevious or DeckActions.MediaPlayPause or DeckActions.MediaNext => true,
+        // Not every PC offers sleep, so Windows is asked.
+        DeckActions.SleepPc => Native.SuspendAllowed(),
         _ => Resolve(id) is not null,
     };
 
@@ -39,6 +51,18 @@ internal sealed class ShortcutLauncher
                 }
 
                 return "PC locked.";
+            case DeckActions.SleepPc:
+                if (!Native.TrySleep())
+                {
+                    throw new InvalidOperationException("Windows refused to sleep the PC.");
+                }
+
+                // Only reached on wake, by which time the phone has long
+                // since seen the agent go away; see Native.TrySleep.
+                return "PC slept.";
+            case DeckActions.DisplayOff:
+                Native.TurnDisplayOff();
+                return "Display off.";
             case DeckActions.Settings:
                 Launch("ms-settings:");
                 return "Settings opened.";
@@ -49,15 +73,14 @@ internal sealed class ShortcutLauncher
                     false => "Unmuted.",
                     null => throw new InvalidOperationException("No audio output device is available."),
                 };
-            case DeckActions.MediaPrevious:
-                Native.PressMediaKey(Native.VkMediaPrevTrack);
-                return "Previous track.";
-            case DeckActions.MediaPlayPause:
-                Native.PressMediaKey(Native.VkMediaPlayPause);
-                return "Play/pause.";
-            case DeckActions.MediaNext:
-                Native.PressMediaKey(Native.VkMediaNextTrack);
-                return "Next track.";
+            case DeckActions.MediaPrevious or DeckActions.MediaPlayPause or DeckActions.MediaNext:
+                // Never run from here: a media control has to reach the
+                // selected session, which only the media session knows,
+                // and the server routes these to it. A global key pressed
+                // from the launcher would land on whichever app Windows
+                // fancies.
+                throw new InvalidOperationException(
+                    "Media controls are run by the media session.");
             default:
                 var path = Resolve(id)
                     ?? throw new InvalidOperationException("That app is not installed on this PC.");
@@ -84,9 +107,14 @@ internal sealed class ShortcutLauncher
                 _resolved = new Dictionary<string, string?>
                 {
                     [DeckActions.Chrome] = FindChrome(),
+                    [DeckActions.Brave] = FindBrave(),
+                    [DeckActions.Edge] = FindEdge(),
                     [DeckActions.VsCode] = FindVsCode(),
-                    [DeckActions.Premiere] = FindPremiere(),
                     [DeckActions.Files] = Existing(Path.Combine(Windows, "explorer.exe")),
+                    [DeckActions.Premiere] = FindAdobe("Adobe Premiere Pro", "Adobe Premiere Pro.exe"),
+                    [DeckActions.Photoshop] = FindAdobe("Adobe Photoshop", "Photoshop.exe"),
+                    [DeckActions.Notepad] = FindNotepad(),
+                    [DeckActions.Calculator] = FindCalculator(),
                     [DeckActions.TaskManager] = Existing(Path.Combine(Windows, "System32", "Taskmgr.exe")),
                 };
                 _resolvedAt = DateTimeOffset.UtcNow;
@@ -113,32 +141,100 @@ internal sealed class ShortcutLauncher
             Path.Combine(ProgramFiles, "Microsoft VS Code", "Code.exe"),
             Path.Combine(ProgramFilesX86, "Microsoft VS Code", "Code.exe"));
 
-    private static string? FindPremiere()
+    private static string? FindBrave() =>
+        AppPath("brave.exe") ?? FirstExisting(
+            Path.Combine(ProgramFiles, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+            Path.Combine(ProgramFilesX86, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+            Path.Combine(LocalAppData, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"));
+
+    private static string? FindEdge() =>
+        // The stable folders only, no App Path: every Edge channel's
+        // executable is called msedge.exe, so a registered path could be
+        // Beta or Dev passed off as Edge. Stable installs under Program
+        // Files (x86) even on 64-bit Windows; the other folder is checked
+        // too.
+        FirstExisting(
+            Path.Combine(ProgramFilesX86, "Microsoft", "Edge", "Application", "msedge.exe"),
+            Path.Combine(ProgramFiles, "Microsoft", "Edge", "Application", "msedge.exe"));
+
+    /// <summary>Notepad as this PC has it. The system executable comes
+    /// first: on Windows 11 launching it is routed to the Store Notepad
+    /// or the classic one according to the user's own app-execution-alias
+    /// setting, which is their choice to make, not the agent's. The
+    /// per-user alias is the fallback for a PC with no system copy.</summary>
+    private static string? FindNotepad() =>
+        FirstExisting(
+            Path.Combine(Windows, "System32", "notepad.exe"),
+            Path.Combine(Windows, "notepad.exe"),
+            Path.Combine(LocalAppData, "Microsoft", "WindowsApps", "notepad.exe"));
+
+    /// <summary>
+    /// Calculator, the catalogue's one Store app. It has no executable to
+    /// look for — System32's calc.exe is a stub that exists whether or
+    /// not the app does, so finding it would prove nothing — but the
+    /// package list can be asked directly: the exact package family,
+    /// installed for this user, as a real app package rather than a
+    /// framework, resource or bundle leftover. Only then is its
+    /// registered ms-calculator: scheme offered, so the panel never shows
+    /// a Calculator that opens "you'll need a new app" instead. Any
+    /// failure to ask is unavailable, not a guess.
+    /// </summary>
+    private static string? FindCalculator()
     {
-        if (AppPath("Adobe Premiere Pro.exe") is { } registered)
+        try
+        {
+            var packages = new PackageManager().FindPackagesForUser(
+                string.Empty, "Microsoft.WindowsCalculator_8wekyb3d8bbwe");
+            return packages.Any(package =>
+                    !package.IsFramework && !package.IsResourcePackage && !package.IsBundle)
+                ? "ms-calculator:"
+                : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>An Adobe app: its registered App Path, or the newest
+    /// year-stamped folder Adobe installs into, e.g.
+    /// C:\Program Files\Adobe\Adobe Photoshop 2026\Photoshop.exe.
+    /// Newest by folder name, so a beta folder never outranks a release
+    /// year, and an empty leftover folder is skipped for one that still
+    /// holds the executable.</summary>
+    private static string? FindAdobe(string folderPrefix, string executable)
+    {
+        if (AppPath(executable) is { } registered)
         {
             return registered;
         }
 
-        // Adobe installs into a year-stamped folder, e.g.
-        // C:\Program Files\Adobe\Adobe Premiere Pro 2026\Adobe Premiere Pro.exe
-        try
+        foreach (var root in new[] { ProgramFiles, ProgramFilesX86 })
         {
-            var adobe = Path.Combine(ProgramFiles, "Adobe");
-            if (!Directory.Exists(adobe))
+            try
             {
-                return null;
-            }
+                var adobe = Path.Combine(root, "Adobe");
+                if (!Directory.Exists(adobe))
+                {
+                    continue;
+                }
 
-            return Directory.GetDirectories(adobe, "Adobe Premiere Pro*")
-                .OrderByDescending(folder => folder, StringComparer.OrdinalIgnoreCase)
-                .Select(folder => Path.Combine(folder, "Adobe Premiere Pro.exe"))
-                .FirstOrDefault(File.Exists);
+                var found = Directory.GetDirectories(adobe, folderPrefix + "*")
+                    .OrderByDescending(folder => folder, StringComparer.OrdinalIgnoreCase)
+                    .Select(folder => Path.Combine(folder, executable))
+                    .FirstOrDefault(File.Exists);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // This root is unreadable; the other may not be.
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
+
+        return null;
     }
 
     /// <summary>The executable an installer registered under App Paths, if any.</summary>

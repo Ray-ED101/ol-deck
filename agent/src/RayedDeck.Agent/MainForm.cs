@@ -1,6 +1,8 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Windows.Forms;
+using RayedDeck.Core;
 
 namespace RayedDeck.Agent;
 
@@ -8,8 +10,11 @@ namespace RayedDeck.Agent;
 /// The agent window, in the phone panel's visual language: absolute black,
 /// ink-tinted cards, white text, blue accent. Code-only WinForms, because
 /// that cross-compiles cleanly from Linux (WPF markup compilation does not)
-/// and needs no designer files. It only displays the server and asks it for
-/// a new pairing code; closing the window stops the agent (see Program).
+/// and needs no designer files. It shows the address and pairing code, the
+/// paired devices (which can be removed here), and the auto-start toggle.
+/// Closing the window only hides it to the system tray — the server keeps
+/// serving the phone — and Quit, here or in the tray menu, is what stops
+/// the agent.
 /// </summary>
 internal sealed class MainForm : Form
 {
@@ -26,18 +31,27 @@ internal sealed class MainForm : Form
     private readonly Label _code;
     private readonly Label _codeDetail;
     private readonly Label _paired;
-    private readonly Label _phone;
+    private readonly TableLayoutPanel _devices;
+    private readonly CheckBox _autoStart;
+    private readonly NotifyIcon _tray;
+    private readonly ToolStripMenuItem _trayAutoStart =
+        new("Start with Windows") { CheckOnClick = true };
+    private readonly Dictionary<Guid, DeviceRow> _deviceRows = [];
+    private string _deviceOrder = string.Empty;
+    private bool _hideFirstShow;
+    private bool _quitting;
     private int _ticks;
 
-    public MainForm(AgentServer server)
+    public MainForm(AgentServer server, bool startInTray = false)
     {
         _server = server;
+        _hideFirstShow = startInTray;
         Text = "ol-DeckAgent";
         BackColor = Color.Black;
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 10.5f);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(440, 744);
+        ClientSize = new Size(440, 800);
         MinimumSize = new Size(400, 560);
         StartPosition = FormStartPosition.CenterScreen;
         TryUseAppIcon();
@@ -55,7 +69,20 @@ internal sealed class MainForm : Form
         };
         _codeDetail = Small(string.Empty);
         _paired = Value(string.Empty, 11.5f);
-        _phone = Small(string.Empty);
+        _devices = Stack();
+        _autoStart = new CheckBox
+        {
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            Font = new Font("Segoe UI", 11.5f),
+            ForeColor = Color.White,
+            Margin = new Padding(0, 2, 0, 4),
+            Text = "Start with Windows",
+            UseVisualStyleBackColor = false,
+        };
+        // Click, not CheckedChanged: refreshing the toggle from the
+        // registry must never write to the registry.
+        _autoStart.Click += (_, _) => SetAutoStart(_autoStart.Checked);
 
         var root = new TableLayoutPanel
         {
@@ -71,22 +98,104 @@ internal sealed class MainForm : Form
         AddRow(root, Header());
         AddRow(root, MachineCard());
         AddRow(root, PairingCard());
-        AddRow(root, StatusCard());
+        AddRow(root, DevicesCard());
+        AddRow(root, StartupCard());
         AddRow(root, Small(
             "On the phone, join the same home Wi-Fi and enter the IP address, " +
             "port and pairing code above. If Windows Firewall asks, allow " +
-            "Private networks only. Never port-forward this agent to the internet.",
+            "Private networks only. Never port-forward this agent to the internet. " +
+            "Closing this window hides it to the system tray and the agent " +
+            "keeps running; Quit stops it.",
             margin: new Padding(2, 2, 2, 12)));
-        AddRow(root, StopButton());
+        AddRow(root, WindowButtons());
 
-        // Failure rotation and single use change the code from a server
-        // thread; the event (marshalled here) plus the one-second timer keep
-        // the window showing the code that is actually in force.
+        _tray = CreateTray();
+        RefreshAutoStart();
+
+        // Failure rotation, a lockout and single use change the pairing
+        // state from a server thread; the event (marshalled here) plus the
+        // one-second timer keep the window showing the state that is
+        // actually in force, countdowns included.
         _server.Pairing.CodeChanged += OnCodeChanged;
-        _timer.Tick += (_, _) => RefreshDisplay();
+        _timer.Tick += (_, _) =>
+        {
+            if (Visible)
+            {
+                RefreshDisplay();
+            }
+        };
         RefreshAddresses();
         RefreshDisplay();
         _timer.Start();
+    }
+
+    /// <summary>Brings the window back from the tray. Called by the tray
+    /// icon and, on a background thread, when a second launch asks for it.</summary>
+    public void ShowWindow()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (!IsHandleCreated)
+        {
+            // Still starting up: the first show is simply no longer hidden.
+            _hideFirstShow = false;
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            BeginInvoke(ShowWindow);
+            return;
+        }
+
+        _hideFirstShow = false;
+        Show();
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        Activate();
+        BringToFront();
+        RefreshAutoStart();
+        RefreshDisplay();
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        if (_hideFirstShow && value)
+        {
+            // Auto-start: Application.Run shows the main form, so the first
+            // show is swallowed instead. The handle still has to exist, or
+            // the tray icon and a second launch would have nothing to talk to.
+            _hideFirstShow = false;
+            if (!IsHandleCreated)
+            {
+                CreateHandle();
+            }
+
+            return;
+        }
+
+        base.SetVisibleCore(value);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        // The X button (and Alt+F4) hide to the tray; the phone keeps its
+        // agent. Quit sets _quitting first, and Windows shutting down or
+        // Task Manager closing the app are never argued with.
+        if (!_quitting && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+
+        base.OnFormClosing(e);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -105,13 +214,16 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             _timer.Dispose();
+            _tray.Visible = false;
+            _tray.ContextMenuStrip?.Dispose();
+            _tray.Dispose();
             _server.Pairing.CodeChanged -= OnCodeChanged;
         }
 
         base.Dispose(disposing);
     }
 
-    private void OnCodeChanged(RayedDeck.Core.PairingCodeInfo _)
+    private void OnCodeChanged(PairingCodeInfo _)
     {
         if (IsHandleCreated && !IsDisposed)
         {
@@ -125,6 +237,78 @@ internal sealed class MainForm : Form
         RefreshDisplay();
     }
 
+    private void Quit()
+    {
+        _quitting = true;
+        _tray.Visible = false;
+        Close();
+    }
+
+    private NotifyIcon CreateTray()
+    {
+        var open = new ToolStripMenuItem("Open ol-DeckAgent");
+        open.Click += (_, _) => ShowWindow();
+        var newCode = new ToolStripMenuItem("New code");
+        newCode.Click += (_, _) =>
+        {
+            // A new code nobody can see helps nobody: show the window too.
+            NewCode();
+            ShowWindow();
+        };
+        _trayAutoStart.Click += (_, _) => SetAutoStart(_trayAutoStart.Checked);
+        var quit = new ToolStripMenuItem("Quit");
+        quit.Click += (_, _) => Quit();
+
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange(
+            [open, newCode, new ToolStripSeparator(), _trayAutoStart, new ToolStripSeparator(), quit]);
+        menu.Opening += (_, _) => RefreshAutoStart();
+
+        var tray = new NotifyIcon
+        {
+            ContextMenuStrip = menu,
+            Icon = Icon,
+            Text = "ol-DeckAgent",
+            Visible = true,
+        };
+        tray.DoubleClick += (_, _) => ShowWindow();
+        return tray;
+    }
+
+    private void RefreshAutoStart()
+    {
+        var enabled = AutoStart.IsEnabled();
+        _autoStart.Checked = enabled;
+        _trayAutoStart.Checked = enabled;
+    }
+
+    private void SetAutoStart(bool enabled)
+    {
+        try
+        {
+            AutoStart.SetEnabled(enabled);
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or IOException
+                                       or UnauthorizedAccessException or InvalidOperationException
+                                       or ArgumentException)
+        {
+            MessageBox.Show(
+                $"Start with Windows could not be {(enabled ? "turned on" : "turned off")}.\n\n{ex.Message}",
+                "ol-DeckAgent", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        // Whatever happened, both toggles show what the registry says now.
+        RefreshAutoStart();
+    }
+
+    /// <summary>A remaining time as m:ss, rounded up, so a countdown
+    /// never sits on 0:00 while there is still time left.</summary>
+    private static string Countdown(TimeSpan remaining)
+    {
+        var seconds = Math.Max(0, (int)Math.Ceiling(remaining.TotalSeconds));
+        return $"{seconds / 60}:{seconds % 60:00}";
+    }
+
     private void RefreshDisplay()
     {
         if (++_ticks % 10 == 0)
@@ -133,7 +317,18 @@ internal sealed class MainForm : Form
         }
 
         var pairing = _server.Pairing;
-        if (pairing.IsExpired)
+        if (pairing.LockoutRemaining is { } locked && locked > TimeSpan.Zero)
+        {
+            // No code at all while locked: the one that was showing is
+            // invalidated and its replacement pairs with nothing yet, so
+            // showing either would be a lie.
+            _code.Text = "Locked";
+            _code.ForeColor = Muted;
+            _codeDetail.Text =
+                $"Too many wrong codes. Pairing is locked for {Countdown(locked)}; " +
+                "a new code appears when it runs out. New code here clears the lockout now.";
+        }
+        else if (pairing.IsExpired)
         {
             _code.Text = "Expired";
             _code.ForeColor = Muted;
@@ -142,36 +337,147 @@ internal sealed class MainForm : Form
         else
         {
             var current = pairing.Current;
-            var remaining = current.ExpiresAt - DateTimeOffset.UtcNow;
             _code.Text = current.Code;
             _code.ForeColor = Color.White;
             _codeDetail.Text =
-                $"Expires in {(int)remaining.TotalMinutes}:{remaining.Seconds:00} · single use";
+                $"Expires in {Countdown(current.ExpiresAt - DateTimeOffset.UtcNow)} · single use";
         }
 
-        var count = _server.Tokens.Count;
-        _paired.Text = count switch
+        var devices = _server.Tokens.Devices;
+        _paired.Text = devices.Count switch
         {
             0 => "No paired devices yet",
             1 => "1 paired device",
-            _ => $"{count} paired devices",
+            _ => $"{devices.Count} paired devices",
         };
-        var sinceContact = _server.LastContact is { } contact
-            ? DateTimeOffset.UtcNow - contact
-            : (TimeSpan?)null;
-        _phone.Text = sinceContact is { } ago
-            ? PhoneStatus(ago)
-            : "No phone contact yet this session";
-        _phone.ForeColor = sinceContact is { TotalSeconds: < 10 } ? Blue : Muted;
+        RefreshDevices(devices);
     }
 
-    private static string PhoneStatus(TimeSpan ago) => ago switch
+    /// <summary>Keeps the device rows current without rebuilding them every
+    /// second: controls are only recreated when the set or order of devices
+    /// changes, so the list never flickers or moves under a click. Between
+    /// rebuilds, only changed label text is touched.</summary>
+    private void RefreshDevices(IReadOnlyList<PairedDeviceInfo> devices)
     {
-        { TotalSeconds: < 10 } => "● Phone connected",
-        { TotalSeconds: < 60 } => $"Phone last seen {(int)ago.TotalSeconds} seconds ago",
-        { TotalMinutes: < 60 } => $"Phone last seen {(int)ago.TotalMinutes} min ago",
-        _ => $"Phone last seen {(int)ago.TotalHours} h ago",
-    };
+        var order = string.Join(",", devices.Select(d => d.Id));
+        if (order != _deviceOrder)
+        {
+            _deviceOrder = order;
+            _devices.SuspendLayout();
+            foreach (var old in _devices.Controls.Cast<Control>().ToList())
+            {
+                _devices.Controls.Remove(old);
+                old.Dispose();
+            }
+
+            _devices.RowStyles.Clear();
+            _deviceRows.Clear();
+            foreach (var device in devices)
+            {
+                AddRow(_devices, DeviceRowControl(device));
+            }
+
+            _devices.ResumeLayout();
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var device in devices)
+        {
+            var row = _deviceRows[device.Id];
+            var (status, connected) = DeviceStatus(device, now);
+            SetText(row.Name, device.Name);
+            SetText(row.Status, status);
+            var color = connected ? Blue : Muted;
+            if (row.Status.ForeColor != color)
+            {
+                row.Status.ForeColor = color;
+            }
+        }
+    }
+
+    private static void SetText(Label label, string text)
+    {
+        if (label.Text != text)
+        {
+            label.Text = text;
+        }
+    }
+
+    /// <summary>One device's line under its name. The phone polls every
+    /// second, so contact within 15 seconds is connected — generous enough
+    /// for a slow poll or a brief Wi-Fi hiccup, short enough to mean it.</summary>
+    private static (string Text, bool Connected) DeviceStatus(PairedDeviceInfo device, DateTimeOffset now)
+    {
+        var paired = device.PairedAt.Year < 2000
+            ? "paired date unknown"
+            : $"paired {Day(device.PairedAt)}";
+        if (device.LastSeenAt is not { } seen)
+        {
+            return ($"Not seen since the update · {paired}", false);
+        }
+
+        var ago = now - seen;
+        if (ago < TimeSpan.Zero)
+        {
+            ago = TimeSpan.Zero;
+        }
+
+        if (ago < TimeSpan.FromSeconds(15))
+        {
+            return ($"● Connected · {paired}", true);
+        }
+
+        var lastSeen = ago switch
+        {
+            { TotalSeconds: < 60 } => $"Last seen {(int)ago.TotalSeconds} seconds ago",
+            { TotalMinutes: < 60 } => $"Last seen {(int)ago.TotalMinutes} min ago",
+            { TotalHours: < 24 } => $"Last seen {(int)ago.TotalHours} h ago",
+            _ => $"Last seen {seen.ToLocalTime().ToString("d MMM yyyy HH:mm", CultureInfo.InvariantCulture)}",
+        };
+        return ($"{lastSeen} · {paired}", false);
+    }
+
+    private static string Day(DateTimeOffset when) =>
+        when.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture);
+
+    private void ConfirmRemove(Guid id)
+    {
+        var device = _server.Tokens.Devices.FirstOrDefault(d => d.Id == id);
+        if (device is null)
+        {
+            RefreshDisplay();
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            $"Remove {device.Name}?\n\nIts token stops working immediately, " +
+            "so that phone can no longer reach this PC. To use it again, " +
+            "pair it again with a new code.",
+            "Remove paired device", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            _server.Tokens.Remove(id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Removed in memory, so the token is dead for this run; only
+            // the file could not be updated, and the user should know.
+            MessageBox.Show(
+                this,
+                "The device was removed for this run, but the paired-device " +
+                $"file could not be saved, so it may come back after a restart.\n\n{ex.Message}",
+                "ol-DeckAgent", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        RefreshDisplay();
+    }
 
     private void RefreshAddresses()
     {
@@ -265,16 +571,93 @@ internal sealed class MainForm : Form
         return card;
     }
 
-    private Control StatusCard()
+    private Control DevicesCard()
     {
         var card = Card();
-        AddRow(card, Caption("STATUS"));
+        AddRow(card, Caption("PAIRED DEVICES"));
         AddRow(card, _paired);
-        AddRow(card, _phone);
+        AddRow(card, _devices);
         return card;
     }
 
-    private Button StopButton()
+    private Control DeviceRowControl(PairedDeviceInfo device)
+    {
+        var name = Value(device.Name, 11.5f, bold: true);
+        name.MaximumSize = new Size(252, 0);
+        var status = Small(string.Empty);
+        status.MaximumSize = new Size(252, 0);
+        var texts = Stack();
+        AddRow(texts, name);
+        AddRow(texts, status);
+        _deviceRows[device.Id] = new DeviceRow(name, status);
+
+        var remove = new Button
+        {
+            Anchor = AnchorStyles.Right,
+            BackColor = Ink,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 10f),
+            ForeColor = Color.White,
+            Height = 32,
+            Margin = new Padding(10, 0, 0, 0),
+            Text = "Remove",
+            UseVisualStyleBackColor = false,
+            Width = 84,
+        };
+        remove.FlatAppearance.BorderColor = CardBorder;
+        var id = device.Id;
+        remove.Click += (_, _) => ConfirmRemove(id);
+
+        var row = new TableLayoutPanel
+        {
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            ColumnCount = 2,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 10, 0, 0),
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        row.Controls.Add(texts, 0, 0);
+        row.Controls.Add(remove, 1, 0);
+        return row;
+    }
+
+    private Control StartupCard()
+    {
+        var card = Card();
+        AddRow(card, Caption("STARTUP"));
+        AddRow(card, _autoStart);
+        AddRow(card, Small(
+            "Starts hidden in the system tray when you sign in to Windows. " +
+            "Your account only; no admin rights, and off until you turn it on."));
+        return card;
+    }
+
+    private Control WindowButtons()
+    {
+        var panel = new TableLayoutPanel
+        {
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            ColumnCount = 2,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+        };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var hide = DarkButton("Hide to tray", new Padding(0, 0, 5, 0));
+        hide.Click += (_, _) => Hide();
+        var quit = DarkButton("Quit agent", new Padding(5, 0, 0, 0));
+        quit.Click += (_, _) => Quit();
+        panel.Controls.Add(hide, 0, 0);
+        panel.Controls.Add(quit, 1, 0);
+        return panel;
+    }
+
+    private static Button DarkButton(string text, Padding margin)
     {
         var button = new Button
         {
@@ -284,21 +667,29 @@ internal sealed class MainForm : Form
             Font = new Font("Segoe UI", 11f),
             ForeColor = Color.White,
             Height = 38,
-            Margin = new Padding(0),
-            Text = "Stop agent",
+            Margin = margin,
+            Text = text,
             UseVisualStyleBackColor = false,
         };
         button.FlatAppearance.BorderColor = CardBorder;
-        button.Click += (_, _) => Close();
         return button;
     }
+
+    /// <summary>The two labels of one device row, kept so the one-second
+    /// refresh can update them in place.</summary>
+    private sealed record DeviceRow(Label Name, Label Status);
 
     private void TryUseAppIcon()
     {
         try
         {
-            // The icon generated at build time and embedded in the exe.
-            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            // The icon generated at build time and embedded in the exe; the
+            // tray icon uses the same one, so a null here must not replace
+            // the default with nothing.
+            if (Icon.ExtractAssociatedIcon(Application.ExecutablePath) is { } icon)
+            {
+                Icon = icon;
+            }
         }
         catch (Exception ex) when (ex is ArgumentException or FileNotFoundException)
         {
