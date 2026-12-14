@@ -79,7 +79,10 @@ internal static class WindowsSystem
                 {
                     addresses.Add(new AdapterAddress(
                         nic.Name, unicast.Address.ToString(),
-                        IsPrivate(unicast.Address), hasGateway));
+                        IsPrivate(unicast.Address), hasGateway,
+                        // The interface GUID, so this adapter's own
+                        // Public/Private category can be found later.
+                        nic.Id));
                 }
             }
         }

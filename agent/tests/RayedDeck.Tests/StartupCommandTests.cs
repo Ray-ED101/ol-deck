@@ -51,4 +51,21 @@ public class StartupCommandTests
         Assert.Equal(["--urls", "x"], StartupCommand.WithoutTrayArgument(["--tray", "--urls", "x"]));
         Assert.Empty(StartupCommand.WithoutTrayArgument(["--TRAY"]));
     }
+
+    [Fact]
+    public void QuitArgumentStopsTheRunningAgentAndIsNeverTheWebHosts()
+    {
+        Assert.True(StartupCommand.RequestsQuit(["--quit"]));
+        Assert.True(StartupCommand.RequestsQuit(["--QUIT"]));
+        // Both at once is a request for the agent to be gone, not hidden;
+        // Program checks quit first.
+        Assert.True(StartupCommand.RequestsQuit(["--tray", "--quit"]));
+        Assert.False(StartupCommand.RequestsQuit([]));
+        Assert.False(StartupCommand.RequestsQuit(["--tray"]));
+        Assert.False(StartupCommand.RequestsQuit(["--quitting"]));
+        Assert.False(StartupCommand.RequestsQuit(["quit"]));
+        Assert.Equal(["--urls", "x"],
+            StartupCommand.WithoutOwnArguments(["--tray", "--quit", "--urls", "x"]));
+        Assert.Empty(StartupCommand.WithoutOwnArguments(["--QUIT", "--TRAY"]));
+    }
 }

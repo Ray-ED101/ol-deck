@@ -3,8 +3,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.3.4</Version>
-    <FileVersion>0.3.4.0</FileVersion>
+    <Version>0.6.1</Version>
+    <FileVersion>0.6.1.0</FileVersion>
     <Authors>rayed.</Authors>
     <Product>ol-deck</Product>
   </PropertyGroup>

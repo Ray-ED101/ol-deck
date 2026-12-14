@@ -13,13 +13,34 @@ public static class StartupCommand
     /// <summary>Start hidden in the system tray instead of showing the window.</summary>
     public const string TrayArgument = "--tray";
 
+    /// <summary>Ask the running agent in this session to quit cleanly, and
+    /// start nothing. This is how an installer (or a person updating the
+    /// executable by hand) stops the agent before replacing it, instead
+    /// of force-killing a program that has state to flush. It is a local
+    /// command-line argument only: no endpoint, and nothing the phone can
+    /// send, reaches it.</summary>
+    public const string QuitArgument = "--quit";
+
     public static bool StartsInTray(string[] args) =>
         args.Any(a => string.Equals(a, TrayArgument, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Whether this launch is only here to stop the running
+    /// agent. It wins over <c>--tray</c>: a launch asking for both is
+    /// asking for the agent to be gone, not hidden.</summary>
+    public static bool RequestsQuit(string[] args) =>
+        args.Any(a => string.Equals(a, QuitArgument, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The arguments with <c>--tray</c> removed, so the web host
     /// never has to make sense of an argument that is ours, not its.</summary>
     public static string[] WithoutTrayArgument(string[] args) =>
         args.Where(a => !string.Equals(a, TrayArgument, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+    /// <summary>The arguments with every argument that is ours removed,
+    /// for the web host.</summary>
+    public static string[] WithoutOwnArguments(string[] args) =>
+        args.Where(a => !string.Equals(a, TrayArgument, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(a, QuitArgument, StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
     /// <summary>The Run-key command for this executable: the path quoted

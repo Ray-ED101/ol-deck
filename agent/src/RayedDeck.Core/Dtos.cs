@@ -22,6 +22,30 @@ public sealed record VolumeRequest(int? Level);
 
 public sealed record VolumeResponse(bool Ok, int Level);
 
+/// <summary>One program the person at the PC chose for the phone, as the
+/// phone may see it: the opaque id the agent issued (see
+/// <see cref="CustomAppRules"/>) and the label chosen at the PC. Never a
+/// path and never arguments — the id is the only thing a launch or an
+/// icon request may name, and the icon itself is fetched by that id
+/// from its own endpoint, so this list stays ids and labels.</summary>
+public sealed record CustomAppState(string Id, string Label);
+
+/// <summary>Every custom app, in the order they were added at the PC.
+/// An empty list is a PC where none were chosen, which is the ordinary
+/// starting state, not an error.</summary>
+public sealed record CustomAppsResponse(IReadOnlyList<CustomAppState> Apps);
+
+/// <summary>One command the phone may put on a tile: a built-in Windows
+/// shortcut or a hotkey made at the PC. The opaque id is the only thing
+/// a run request may name; <see cref="Detail"/> is the shortcut in words
+/// for the tile to show, and no key code, path or argument is ever sent.</summary>
+public sealed record CommandState(
+    string Id, string Label, string Kind, string Detail, string Icon);
+
+/// <summary>Every command: the built-ins, then the custom hotkeys in the
+/// order they were made at the PC.</summary>
+public sealed record CommandsResponse(IReadOnlyList<CommandState> Commands);
+
 public sealed record MemoryState(long TotalBytes, long UsedBytes);
 
 /// <summary>PingMs is the last ICMP round trip to 1.1.1.1, or null when

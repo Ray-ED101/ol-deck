@@ -1,12 +1,16 @@
 namespace RayedDeck.Core;
 
 /// <summary>One IPv4 address on one network adapter, with the two facts the
-/// choice of "the address to type into the phone" depends on.</summary>
+/// choice of "the address to type into the phone" depends on.
+/// <see cref="AdapterId"/> is the interface GUID, carried so the chosen
+/// adapter's own network category can be found (see
+/// <see cref="NetworkCategories"/>); the choice itself never reads it.</summary>
 public sealed record AdapterAddress(
     string AdapterName,
     string Address,
     bool IsPrivate,
-    bool HasDefaultGateway);
+    bool HasDefaultGateway,
+    string? AdapterId = null);
 
 /// <summary>The address to show prominently, plus the rest worth listing.</summary>
 public sealed record SelectedAddresses(

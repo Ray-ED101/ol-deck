@@ -4,11 +4,17 @@
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <!-- A real window, not a terminal. Code-only WinForms cross-compiles
-         from Linux CI; WPF markup compilation does not. The ASP.NET Core
-         host runs behind the window. Project and namespace names keep their
-         v0.1 spelling; everything the user sees is ol-DeckAgent. -->
+    <!-- A real window, not a terminal. The window is code-only WPF: no
+         XAML files, because WPF markup compilation does not cross-compile
+         from Linux CI, while C# against the WPF references does (the
+         control templates are a string parsed at run time; see WpfUi.cs).
+         WinForms stays referenced only for the tray icon WPF does not
+         have, and System.Drawing for extracting the app and program
+         icons. The ASP.NET Core host runs behind the window. Project and
+         namespace names keep their v0.1 spelling; everything the user
+         sees is ol-DeckAgent. -->
     <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>ol-DeckAgent</AssemblyName>
     <AssemblyTitle>ol-DeckAgent</AssemblyTitle>
@@ -22,6 +28,35 @@
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <!-- No trimming: COM and WinRT interop do not trim safely. -->
   </PropertyGroup>
+  <!-- The shipped agent is one self-contained executable that needs no
+       .NET install on the PC, and that is the project's business, not a
+       remembered command line: any publish for a runtime gets it, and
+       Properties/PublishProfiles/win-x64.pubxml names the runtime, the
+       configuration and the output folder, so
+       `dotnet publish src/RayedDeck.Agent -p:PublishProfile=win-x64`
+       is the whole release. A plain build has no runtime identifier and
+       is untouched, so tests, format and CI build exactly as before. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <!-- WPF carries native libraries (PresentationNative and friends);
+         without this a single-file publish leaves them beside the
+         executable instead of inside it, and the one file the user
+         downloads would not open. -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <!-- With both desktop frameworks referenced, the SDK's implicit usings
+       would make half the type names ambiguous (Button, Color, Brush)
+       and UseWPF quietly drops System.IO and System.Net.Http, which the
+       server code relies on. So: no implicit UI namespaces at all —
+       every file says which framework it is written against — and the
+       two dropped namespaces put back. -->
+  <ItemGroup>
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\RayedDeck.Core\RayedDeck.Core.csproj" />
   </ItemGroup>

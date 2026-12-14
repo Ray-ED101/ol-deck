@@ -1,10 +1,13 @@
 using System.Runtime.InteropServices;
+using RayedDeck.Core;
 
 namespace RayedDeck.Agent;
 
-/// <summary>Thin P/Invoke surface: system times, memory, media keys, lock,
-/// sleep and display power. Fixed calls only; nothing here takes a
-/// command, a path or a caller-chosen message.</summary>
+/// <summary>Thin P/Invoke surface: system times, memory, media keys, one
+/// command chord, lock, sleep and display power. Fixed calls only;
+/// nothing here takes a shell command, a path or a caller-chosen
+/// message, and the chord it presses is one Core built from its bounded
+/// key list.</summary>
 internal static partial class Native
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -82,6 +85,115 @@ internal static partial class Native
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool LockWorkStation();
+
+    // INPUT and its union, whole: SendInput checks the size it is handed,
+    // so the mouse and hardware shapes are here for their size alone and
+    // are never filled in.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput
+    {
+        public int X;
+        public int Y;
+        public uint MouseData;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput
+    {
+        public ushort VirtualKey;
+        public ushort ScanCode;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HardwareInput
+    {
+        public uint Message;
+        public ushort Low;
+        public ushort High;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyboardInput Keyboard;
+        [FieldOffset(0)] public HardwareInput Hardware;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input
+    {
+        public uint Type;
+        public InputUnion Union;
+    }
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static partial uint SendInput(uint count, Input[] inputs, int size);
+
+    private const uint InputKeyboard = 1;
+    private const uint KeyEventExtended = 0x0001;
+
+    private static bool Send(IReadOnlyList<HotkeyEvent> events)
+    {
+        var inputs = events.Select(e => new Input
+        {
+            Type = InputKeyboard,
+            Union = new InputUnion
+            {
+                Keyboard = new KeyboardInput
+                {
+                    VirtualKey = (ushort)e.VirtualKey,
+                    Flags = (e.Extended ? KeyEventExtended : 0)
+                        | (e.KeyUp ? KeyEventKeyUp : 0),
+                },
+            },
+        }).ToArray();
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>())
+            == inputs.Length;
+    }
+
+    /// <summary>
+    /// Presses one command chord and lets it go. The sequence is Core's
+    /// — modifiers down, the key, every release in reverse, extended
+    /// flags on the keys Windows calls extended — held for a moment in
+    /// between, because some of Windows' own shortcuts miss a chord that
+    /// is up again in the same instant. Whatever the press did, the
+    /// whole release is always sent, so a partial failure cannot leave a
+    /// modifier stuck down on the person's keyboard.
+    ///
+    /// False is Windows refusing the input: an administrator program in
+    /// front is the usual reason, since an ordinary program may not send
+    /// keys to an elevated one, and the lock screen is the other. True
+    /// means the keys were sent and nothing more — whether Game Bar was
+    /// enabled or the program in front acted is not something this call
+    /// can know, so it is never claimed.
+    /// </summary>
+    public static bool TrySendChord(HotkeyModifiers modifiers, string keyId)
+    {
+        var (press, release) = CommandRules.Sequence(modifiers, keyId);
+        var pressed = false;
+        try
+        {
+            pressed = Send(press);
+            if (pressed)
+            {
+                Thread.Sleep(45);
+            }
+        }
+        finally
+        {
+            // Even a press Windows took only part of gets every release.
+            pressed = Send(release) && pressed;
+        }
+
+        return pressed;
+    }
 
     /// <summary>SYSTEM_POWER_CAPABILITIES, only the sleep flags, at their
     /// documented offsets in a buffer comfortably larger than the whole
