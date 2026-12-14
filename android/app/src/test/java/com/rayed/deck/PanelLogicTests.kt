@@ -1,25 +1,25 @@
 package com.rayed.deck
 
 import com.rayed.deck.util.Format
-import com.rayed.deck.util.MemoryLevel
+import com.rayed.deck.util.UsageLevel
 import com.rayed.deck.util.SliderMath
-import com.rayed.deck.util.memoryLevel
-import com.rayed.deck.util.memoryPercent
+import com.rayed.deck.util.usedPercent
+import com.rayed.deck.util.usageLevel
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class MemoryLevelTests {
+class UsageLevelTests {
 
     @Test
-    fun `green below 75 amber to 89 red from 90`() {
-        assertEquals(MemoryLevel.NORMAL, memoryLevel(0.0))
-        assertEquals(MemoryLevel.NORMAL, memoryLevel(50.0))
-        assertEquals(MemoryLevel.NORMAL, memoryLevel(74.0))
-        assertEquals(MemoryLevel.HIGH, memoryLevel(75.0))
-        assertEquals(MemoryLevel.HIGH, memoryLevel(82.0))
-        assertEquals(MemoryLevel.HIGH, memoryLevel(89.0))
-        assertEquals(MemoryLevel.CRITICAL, memoryLevel(90.0))
-        assertEquals(MemoryLevel.CRITICAL, memoryLevel(100.0))
+    fun `normal below 75 amber to 89 red from 90`() {
+        assertEquals(UsageLevel.NORMAL, usageLevel(0.0))
+        assertEquals(UsageLevel.NORMAL, usageLevel(50.0))
+        assertEquals(UsageLevel.NORMAL, usageLevel(74.0))
+        assertEquals(UsageLevel.HIGH, usageLevel(75.0))
+        assertEquals(UsageLevel.HIGH, usageLevel(82.0))
+        assertEquals(UsageLevel.HIGH, usageLevel(89.0))
+        assertEquals(UsageLevel.CRITICAL, usageLevel(90.0))
+        assertEquals(UsageLevel.CRITICAL, usageLevel(100.0))
     }
 
     @Test
@@ -28,31 +28,48 @@ class MemoryLevelTests {
         // same at the amber boundary, and just under each rounding
         // point the lower colour still holds.
         assertEquals("90", Format.percent(89.6))
-        assertEquals(MemoryLevel.CRITICAL, memoryLevel(89.6))
-        assertEquals(MemoryLevel.HIGH, memoryLevel(89.4))
+        assertEquals(UsageLevel.CRITICAL, usageLevel(89.6))
+        assertEquals(UsageLevel.HIGH, usageLevel(89.4))
         assertEquals("75", Format.percent(74.6))
-        assertEquals(MemoryLevel.HIGH, memoryLevel(74.6))
-        assertEquals(MemoryLevel.NORMAL, memoryLevel(74.4))
+        assertEquals(UsageLevel.HIGH, usageLevel(74.6))
+        assertEquals(UsageLevel.NORMAL, usageLevel(74.4))
     }
 
     @Test
     fun `out of range percentages clamp instead of falling through`() {
-        assertEquals(MemoryLevel.NORMAL, memoryLevel(-20.0))
-        assertEquals(MemoryLevel.CRITICAL, memoryLevel(140.0))
+        assertEquals(UsageLevel.NORMAL, usageLevel(-20.0))
+        assertEquals(UsageLevel.CRITICAL, usageLevel(140.0))
     }
 
     @Test
-    fun `memory percent from real bytes`() {
-        assertEquals(90.0, memoryPercent(9L, 10L), 0.001)
-        assertEquals(75.0, memoryPercent(3L, 4L), 0.001)
-        assertEquals(0.0, memoryPercent(0L, 10L), 0.001)
+    fun `used percent from real bytes`() {
+        assertEquals(90.0, usedPercent(9L, 10L), 0.001)
+        assertEquals(75.0, usedPercent(3L, 4L), 0.001)
+        assertEquals(0.0, usedPercent(0L, 10L), 0.001)
         // A PC reporting no total, or more used than total, still draws.
-        assertEquals(0.0, memoryPercent(5L, 0L), 0.001)
-        assertEquals(100.0, memoryPercent(20L, 10L), 0.001)
+        assertEquals(0.0, usedPercent(5L, 0L), 0.001)
+        assertEquals(100.0, usedPercent(20L, 10L), 0.001)
         assertEquals(
-            MemoryLevel.CRITICAL,
-            memoryLevel(memoryPercent(7_100_000_000L, 7_900_000_000L)),
+            UsageLevel.CRITICAL,
+            usageLevel(usedPercent(7_100_000_000L, 7_900_000_000L)),
         )
+    }
+    @Test
+    fun `storage warns at the same thresholds as memory`() {
+        // Used is total minus free, as the storage card works it out:
+        // blue while there is room, amber from 75% shown, red from 90%.
+        fun level(total: Long, free: Long) =
+            usageLevel(usedPercent((total - free).coerceAtLeast(0L), total))
+        assertEquals(UsageLevel.NORMAL, level(512L, 195L))
+        assertEquals(UsageLevel.NORMAL, level(1000L, 256L)) // 74.4% shows 74
+        assertEquals(UsageLevel.HIGH, level(1000L, 254L)) // 74.6% shows 75
+        assertEquals(UsageLevel.HIGH, level(1000L, 110L))
+        assertEquals(UsageLevel.CRITICAL, level(1000L, 104L)) // 89.6% shows 90
+        assertEquals(UsageLevel.CRITICAL, level(512L, 20L))
+        // A drive reporting nothing, or more free than total, still draws.
+        assertEquals(UsageLevel.NORMAL, level(0L, 0L))
+        assertEquals(UsageLevel.NORMAL, level(100L, 200L))
+        assertEquals("90", Format.percent(usedPercent(896L, 1000L)))
     }
 }
 

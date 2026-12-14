@@ -135,6 +135,8 @@ class JsonParsingTests {
         assertEquals("chrome", parsed.processes.single().name)
         assertEquals(64, parsed.volume.level)
         assertNull(parsed.media.title)
+        // A v0.2.1 agent sends no artworkId at all.
+        assertNull(parsed.media.artworkId)
         assertTrue(parsed.isAvailable("chrome"))
         assertFalse(parsed.isAvailable("premiere"))
         assertFalse(parsed.isAvailable("not-a-real-action"))
@@ -149,6 +151,26 @@ class JsonParsingTests {
         )
         assertEquals(100.0, parsed.cpuPercent, 0.001)
         assertEquals(100, parsed.volume.level)
+    }
+
+    @Test
+    fun `artwork id is kept only when it is a lowercase sha256`() {
+        val id = "0123456789abcdef".repeat(4)
+        fun withArtwork(value: String) = JsonParsing.parseState(
+            state.replace(
+                "\"isPlaying\": false}",
+                "\"isPlaying\": true, \"artworkId\": $value}",
+            ),
+        ).media.artworkId
+        assertEquals(id, withArtwork("\"$id\""))
+        assertNull(withArtwork("null"))
+        // Uppercase, short, non-hex, a path and a number are all simply
+        // no artwork, never something a URL gets built out of.
+        assertNull(withArtwork("\"${id.uppercase()}\""))
+        assertNull(withArtwork("\"abc\""))
+        assertNull(withArtwork("\"${"g".repeat(64)}\""))
+        assertNull(withArtwork("\"../../etc\""))
+        assertNull(withArtwork("123"))
     }
 
     @Test

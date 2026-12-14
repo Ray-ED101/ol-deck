@@ -2,6 +2,7 @@ package com.rayed.deck
 
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +13,23 @@ import com.rayed.deck.data.PairingStore
 import com.rayed.deck.ui.DeckApp
 
 class MainActivity : ComponentActivity() {
+
+    /**
+     * Installed only while the landscape panel is on screen, for idle
+     * dimming: it sees every touch before Compose does, resets the idle
+     * timer, and returns true to swallow the waking gesture whole, so
+     * that touch can never reach a control, the slider or the pager
+     * underneath (see util/IdleDimmer.kt). Null on the typing screens,
+     * which never dim. Confirmation dialogs are their own window, so
+     * their touches never come through here; the panel holds the timer
+     * while one is open instead.
+     */
+    var panelTouchInterceptor: ((MotionEvent) -> Boolean)? = null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (panelTouchInterceptor?.invoke(event) == true) return true
+        return super.dispatchTouchEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

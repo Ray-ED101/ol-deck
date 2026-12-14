@@ -22,7 +22,8 @@ import kotlin.math.sin
  * logo.
  */
 enum class DeckIcon {
-    BROWSER, CODE, FOLDER, FILM, ACTIVITY, GEAR, SPEAKER, SPEAKER_MUTED, LOCK, MUSIC,
+    BROWSER, BROWSER_WINDOW, COMPASS, CODE, FOLDER, FILM, IMAGE, NOTE, CALCULATOR,
+    ACTIVITY, GEAR, SPEAKER, SPEAKER_MUTED, LOCK, MOON, DISPLAY_OFF, MUSIC, LAYERS, CHECK,
 }
 
 @Composable
@@ -181,6 +182,95 @@ fun DeckIconImage(icon: DeckIcon, color: Color, modifier: Modifier = Modifier) {
                 roundedBox(0.21f, 0.46f, 0.79f, 0.86f, 0.09f)
                 drawCircle(color, radius = 0.05f * s, center = p(0.5f, 0.63f))
                 line(p(0.5f, 0.66f), p(0.5f, 0.76f))
+            }
+            DeckIcon.BROWSER_WINDOW -> {
+                // A plain browser window: frame, address bar, page lines.
+                roundedBox(0.10f, 0.14f, 0.90f, 0.86f, 0.07f)
+                line(p(0.10f, 0.33f), p(0.90f, 0.33f))
+                listOf(0.19f, 0.29f).forEach { x ->
+                    drawCircle(color, radius = 0.028f * s, center = p(x, 0.235f))
+                }
+                roundedBox(0.42f, 0.19f, 0.82f, 0.28f, 0.045f)
+                line(p(0.22f, 0.50f), p(0.78f, 0.50f))
+                line(p(0.22f, 0.66f), p(0.62f, 0.66f))
+            }
+            DeckIcon.COMPASS -> {
+                drawCircle(color, radius = 0.38f * s, center = p(0.5f, 0.5f), style = stroke)
+                polyline(listOf(
+                    p(0.68f, 0.32f), p(0.59f, 0.59f), p(0.32f, 0.68f), p(0.41f, 0.41f),
+                ), close = true)
+                drawCircle(color, radius = 0.035f * s, center = p(0.5f, 0.5f))
+            }
+            DeckIcon.IMAGE -> {
+                roundedBox(0.10f, 0.14f, 0.90f, 0.86f, 0.07f)
+                drawCircle(color, radius = 0.075f * s, center = p(0.32f, 0.34f), style = stroke)
+                polyline(listOf(
+                    p(0.14f, 0.82f), p(0.38f, 0.54f), p(0.55f, 0.72f),
+                    p(0.68f, 0.58f), p(0.86f, 0.82f),
+                ))
+            }
+            DeckIcon.NOTE -> {
+                // A page with its corner turned down, and written lines.
+                polyline(listOf(
+                    p(0.24f, 0.10f), p(0.62f, 0.10f), p(0.78f, 0.26f),
+                    p(0.78f, 0.90f), p(0.24f, 0.90f),
+                ), close = true)
+                polyline(listOf(p(0.62f, 0.10f), p(0.62f, 0.26f), p(0.78f, 0.26f)))
+                line(p(0.36f, 0.46f), p(0.67f, 0.46f))
+                line(p(0.36f, 0.62f), p(0.67f, 0.62f))
+                line(p(0.36f, 0.78f), p(0.55f, 0.78f))
+            }
+            DeckIcon.CALCULATOR -> {
+                roundedBox(0.24f, 0.10f, 0.76f, 0.90f, 0.07f)
+                line(p(0.24f, 0.34f), p(0.76f, 0.34f))
+                line(p(0.56f, 0.22f), p(0.67f, 0.22f))
+                listOf(0.37f, 0.50f, 0.63f).forEach { x ->
+                    listOf(0.50f, 0.66f, 0.82f).forEach { y ->
+                        drawCircle(color, radius = 0.030f * s, center = p(x, y))
+                    }
+                }
+            }
+            DeckIcon.MOON -> {
+                // A crescent from two computed arcs: the round outside,
+                // then the hollow coming back.
+                drawPath(
+                    Path().apply {
+                        arcTo(
+                            Rect(p(0.14f, 0.14f), Size(0.72f * s, 0.72f * s)),
+                            startAngleDegrees = -50f,
+                            sweepAngleDegrees = -260f,
+                            forceMoveTo = true,
+                        )
+                        arcTo(
+                            Rect(p(0.515f, 0.215f), Size(0.57f * s, 0.57f * s)),
+                            startAngleDegrees = 104f,
+                            sweepAngleDegrees = 152f,
+                            forceMoveTo = false,
+                        )
+                        close()
+                    },
+                    color,
+                    style = stroke,
+                )
+            }
+            DeckIcon.DISPLAY_OFF -> {
+                // A monitor with a slash through it: screens dark, PC on.
+                roundedBox(0.10f, 0.14f, 0.90f, 0.72f, 0.06f)
+                line(p(0.5f, 0.72f), p(0.5f, 0.86f))
+                line(p(0.33f, 0.86f), p(0.67f, 0.86f))
+                line(p(0.30f, 0.64f), p(0.70f, 0.22f))
+            }
+            DeckIcon.LAYERS -> {
+                // Sources stacked: the one on top, and the edges of
+                // the ones under it.
+                polyline(listOf(
+                    p(0.50f, 0.10f), p(0.90f, 0.31f), p(0.50f, 0.52f), p(0.10f, 0.31f),
+                ), close = true)
+                polyline(listOf(p(0.10f, 0.52f), p(0.50f, 0.73f), p(0.90f, 0.52f)))
+                polyline(listOf(p(0.10f, 0.71f), p(0.50f, 0.92f), p(0.90f, 0.71f)))
+            }
+            DeckIcon.CHECK -> {
+                polyline(listOf(p(0.16f, 0.55f), p(0.41f, 0.80f), p(0.86f, 0.22f)))
             }
             DeckIcon.MUSIC -> {
                 drawOval(

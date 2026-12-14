@@ -55,7 +55,8 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun SetupColumn(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    val tokens = LocalDeckTokens.current
+    Box(Modifier.fillMaxSize().background(tokens.background)) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -73,6 +74,7 @@ fun SetupColumn(content: @Composable () -> Unit) {
 fun PairingScreen(
     firstName: String,
     initial: AgentAddress?,
+    notice: String? = null,
     onPaired: (Pairing) -> Unit,
 ) {
     // Prefilled with the last IP and port paired with, never the code.
@@ -96,7 +98,7 @@ fun PairingScreen(
                 scope.launch {
                     try {
                         val (token, hostName) = withContext(Dispatchers.IO) {
-                            AgentClient(address.baseUrl).pair(code, Build.MODEL ?: "Android")
+                            AgentClient(address.baseUrl, Build.MODEL).pair(code, Build.MODEL ?: "Android")
                         }
                         onPaired(Pairing(address.baseUrl, token, hostName))
                     } catch (e: AgentException) {
@@ -126,6 +128,18 @@ fun PairingScreen(
             fontSize = 14.sp,
             lineHeight = 20.sp,
         )
+        if (notice != null) {
+            // Why the panel sent the user back here, said plainly above
+            // the boxes, which still hold the last IP and port.
+            Spacer(Modifier.height(12.dp))
+            Text(
+                notice,
+                color = DeckPink,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 18.sp,
+            )
+        }
         Spacer(Modifier.height(20.dp))
         DeckCard(Modifier.fillMaxWidth()) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -189,21 +203,22 @@ fun PairingScreen(
 
 @Composable
 fun PrimaryButton(title: String, busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val tokens = LocalDeckTokens.current
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().height(48.dp),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = DeckBlue,
-            contentColor = Color.White,
-            disabledContainerColor = Color(0xFF1C1C22),
+            containerColor = tokens.accent,
+            contentColor = tokens.onAccent,
+            disabledContainerColor = tokens.surfaceMuted,
             disabledContentColor = TextMuted,
         ),
     ) {
         if (busy) {
             CircularProgressIndicator(
-                color = Color.White,
+                color = tokens.onAccent,
                 strokeWidth = 2.dp,
                 modifier = Modifier.height(18.dp).width(18.dp),
             )
@@ -222,6 +237,7 @@ fun DeckField(
     enabled: Boolean,
     capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
 ) {
+    val tokens = LocalDeckTokens.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -238,13 +254,13 @@ fun DeckField(
             focusedTextColor = Color.White,
             unfocusedTextColor = Color.White,
             disabledTextColor = TextMuted,
-            focusedBorderColor = DeckBlue,
+            focusedBorderColor = tokens.accent,
             unfocusedBorderColor = Color(0x33FFFFFF),
             disabledBorderColor = Color(0x1FFFFFFF),
-            focusedContainerColor = Color(0xFF0A0A0E),
-            unfocusedContainerColor = Color(0xFF0A0A0E),
-            disabledContainerColor = Color(0xFF0A0A0E),
-            cursorColor = DeckBlue,
+            focusedContainerColor = tokens.field,
+            unfocusedContainerColor = tokens.field,
+            disabledContainerColor = tokens.field,
+            cursorColor = tokens.accent,
         ),
     )
 }
@@ -257,6 +273,7 @@ fun CenteredMessage(
     onPrimary: () -> Unit,
     onUnpair: () -> Unit,
 ) {
+    val tokens = LocalDeckTokens.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DeckCard(Modifier.width(420.dp)) {
             Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -269,7 +286,7 @@ fun CenteredMessage(
                         onClick = onPrimary,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = DeckBlue,
+                            containerColor = tokens.accent,
                             contentColor = Color.White,
                         ),
                     ) { Text(primaryTitle, fontWeight = FontWeight.Bold) }
@@ -278,7 +295,7 @@ fun CenteredMessage(
                     onClick = onUnpair,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1C1C22),
+                        containerColor = tokens.surfaceMuted,
                         contentColor = TextSoft,
                     ),
                 ) { Text("Unpair", fontWeight = FontWeight.Bold) }

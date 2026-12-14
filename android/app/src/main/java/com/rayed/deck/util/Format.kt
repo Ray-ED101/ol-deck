@@ -39,6 +39,10 @@ object Format {
         }
     }
 
+    /** "Ping 12 ms", or "Ping —" when the PC reports no ping. */
+    fun ping(pingMs: Int?): String =
+        if (pingMs == null) "Ping \u2014" else "Ping ${pingMs.coerceAtLeast(0)} ms"
+
     fun uptime(seconds: Long): String {
         val safe = seconds.coerceAtLeast(0L)
         val days = safe / 86_400L

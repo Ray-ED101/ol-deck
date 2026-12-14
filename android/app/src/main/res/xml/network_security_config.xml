@@ -3,7 +3,8 @@
   This app talks plain HTTP to the ol. deck agent on the home LAN only
   (see README: never port-forward it, never use it on untrusted Wi-Fi).
   The PC address is typed by the user, so the domain cannot be pinned here;
-  the app itself only ever connects to that one paired address.
+  apart from the optional, user-typed GitHub CI line (HTTPS to
+  api.github.com, no token), the app only ever connects to that address.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />

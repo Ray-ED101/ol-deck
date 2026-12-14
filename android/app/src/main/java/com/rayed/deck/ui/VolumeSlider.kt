@@ -60,6 +60,7 @@ fun VolumeSlider(
     onValueChangeFinished: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tokens = LocalDeckTokens.current
     val change by rememberUpdatedState(onValueChange)
     val finished by rememberUpdatedState(onValueChangeFinished)
     val level = value.coerceIn(SliderMath.MIN, SliderMath.MAX)
@@ -129,7 +130,7 @@ fun VolumeSlider(
                 // Muted is honest at a glance: the level is still where
                 // the finger left it, but nothing is lit blue.
                 muted -> TextMuted
-                else -> DeckBlue
+                else -> tokens.accent
             }
             drawRoundRect(
                 Color(0x26FFFFFF),
