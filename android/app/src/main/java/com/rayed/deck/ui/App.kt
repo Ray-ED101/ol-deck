@@ -43,12 +43,14 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,15 +61,26 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.rayed.deck.MainActivity
 import com.rayed.deck.data.PairingStore
+import com.rayed.deck.data.PanelConfig
+import com.rayed.deck.data.PanelConfigSyncDecision
+import com.rayed.deck.data.SyncMark
+import com.rayed.deck.data.canonicalPanelConfig
+import com.rayed.deck.data.isPanelConfigUnsupported
+import com.rayed.deck.data.panelConfigHash
+import com.rayed.deck.data.panelConfigSyncDecision
+import com.rayed.deck.data.TileLogoStore
+import com.rayed.deck.data.decodeLogoPng
 import com.rayed.deck.model.Actions
 import com.rayed.deck.model.DeckState
 import com.rayed.deck.model.Pairing
+import com.rayed.deck.model.PcApp
 import com.rayed.deck.net.ACTION_FOLLOW_UP_MS
 import com.rayed.deck.net.AgentClient
 import com.rayed.deck.net.AgentException
 import com.rayed.deck.net.ArtworkFetchTracker
 import com.rayed.deck.net.CiRun
 import com.rayed.deck.net.GITHUB_CI_INTERVAL_MS
+import com.rayed.deck.net.PcAppIconTracker
 import com.rayed.deck.net.StateRefreshGate
 import com.rayed.deck.net.VolumeCoalescer
 import com.rayed.deck.net.fetchLatestCiRun
@@ -78,6 +91,7 @@ import com.rayed.deck.util.DeckOrientation
 import com.rayed.deck.util.IdleDimmer
 import com.rayed.deck.util.IdleTouch
 import com.rayed.deck.util.OPTIMISTIC_TOGGLE_TIMEOUT_MS
+import com.rayed.deck.util.PanelLayouts
 import com.rayed.deck.util.PanelPage
 import com.rayed.deck.util.PanelSettings
 import com.rayed.deck.util.PendingToggle
@@ -86,6 +100,7 @@ import com.rayed.deck.util.ProcessSort
 import com.rayed.deck.util.SustainedAlert
 import com.rayed.deck.util.SustainedAlertTracker
 import com.rayed.deck.util.deckOrientation
+import com.rayed.deck.util.defaultPanelLayouts
 import com.rayed.deck.util.interpolatedPositionMs
 import com.rayed.deck.util.mediaIdentity
 import com.rayed.deck.util.mediaSwitchCount
@@ -97,6 +112,7 @@ import com.rayed.deck.util.pendingToggleAfterTap
 import com.rayed.deck.util.phoneBattery
 import com.rayed.deck.util.reconciledPendingToggle
 import com.rayed.deck.util.sustainedAlertText
+import com.rayed.deck.util.tileLogoIds
 import com.rayed.deck.util.usedPercent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -116,8 +132,17 @@ fun DeckApp(store: PairingStore) {
     val initialProcessSort = remember { store.processSort() }
     // Here, because opening settings is what turns the phone portrait.
     var settingsOpen by remember { mutableStateOf(false) }
+    // The layout, apart from settings in storage and here too: the
+    // editor saves it whole, Settings Save never touches it.
+    var layouts by remember { mutableStateOf(store.panelLayouts(settings)) }
+    var editorOpen by remember { mutableStateOf(false) }
     val current = pairing
     val name = firstName
+    // The editor-sync mark for this PC alone; another address, or a
+    // fresh pairing, starts with none (data/PairingStore.kt).
+    val initialSyncMark = remember(current?.baseUrl) {
+        current?.let { store.syncMark(it.baseUrl) } ?: SyncMark()
+    }
 
     // Portrait while typing and in settings, landscape for the panel alone.
     // The manifest lists orientation and screen size under configChanges, so
@@ -125,7 +150,7 @@ fun DeckApp(store: PairingStore) {
     // and the requested orientation only changes when the screen does.
     val activity = LocalContext.current as? Activity
     val orientation = when (
-        deckOrientation(name != null, current != null, settingsOpen)
+        deckOrientation(name != null, current != null, settingsOpen, editorOpen)
     ) {
         DeckOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         DeckOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -155,8 +180,25 @@ fun DeckApp(store: PairingStore) {
                 settings,
                 initialProcessSort,
                 settingsOpen,
+                layouts,
+                editorOpen,
+                initialSyncMark,
                 onSettingsOpenChange = { settingsOpen = it },
+                onEditorOpenChange = { editorOpen = it },
+                onLayoutsSaved = {
+                    store.savePanelLayouts(it)
+                    layouts = it
+                },
                 onProcessSortSaved = { store.saveProcessSort(it) },
+                onSyncMarkSaved = { store.saveSyncMark(current.baseUrl, it) },
+                onSyncedConfigApplied = { config, mark ->
+                    // Stored whole first, then shown whole: name,
+                    // layout, settings and the mark move together.
+                    store.saveSyncedConfig(current.baseUrl, config, mark)
+                    settings = config.settings
+                    layouts = config.layout
+                    firstName = config.name
+                },
                 onSettingsSaved = { editedName, edited ->
                     store.saveFirstName(editedName)
                     store.savePanelSettings(edited)
@@ -187,8 +229,15 @@ private fun Panel(
     settings: PanelSettings,
     initialProcessSort: ProcessSort,
     settingsOpen: Boolean,
+    layouts: PanelLayouts,
+    editorOpen: Boolean,
+    initialSyncMark: SyncMark,
     onSettingsOpenChange: (Boolean) -> Unit,
+    onEditorOpenChange: (Boolean) -> Unit,
+    onLayoutsSaved: (PanelLayouts) -> Unit,
     onProcessSortSaved: (ProcessSort) -> Unit,
+    onSyncMarkSaved: (SyncMark) -> Unit,
+    onSyncedConfigApplied: (PanelConfig, SyncMark) -> Unit,
     onSettingsSaved: (String, PanelSettings) -> Unit,
     onUnpaired: () -> Unit,
     onRevoked: () -> Unit,
@@ -208,11 +257,14 @@ private fun Panel(
         initialPage = panelPageIndex(settings.startPage),
         pageCount = { PanelPage.entries.size },
     )
-    // True from the moment a finger lands on the volume slider until it
-    // lifts, so the pager never steals that drag (see Pages.kt).
-    var volumeInteracting by remember { mutableStateOf(false) }
-    // The same, for a finger on the media seek bar.
-    var seekInteracting by remember { mutableStateOf(false) }
+    // How many fingers are on a volume slider right now, so the pager
+    // never steals a drag (see Pages.kt). Counted, not one boolean:
+    // Volume may sit on a page more than once, and a card going away
+    // must not clear a drag another card is still holding. Each card
+    // reports its own finger on the change only.
+    var volumeDrags by remember { mutableIntStateOf(0) }
+    // The same, for fingers on a media seek bar.
+    var seekDrags by remember { mutableIntStateOf(0) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var confirmUnpair by remember { mutableStateOf(false) }
     // The panel owns the confirmations and settings too, so idle dimming
@@ -231,6 +283,9 @@ private fun Panel(
     var receivedAtMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     val alertTracker = remember { SustainedAlertTracker(settings.alertThreshold.percent) }
     var visibleAlerts by remember { mutableStateOf<List<SustainedAlert>>(emptyList()) }
+    // When the next showing alert dismisses itself; stable across
+    // polls of the same episodes (util/SustainedAlert.kt).
+    var alertAutoDismissAtMs by remember { mutableStateOf<Long?>(null) }
     val revoked = remember(pairing.baseUrl) { mutableStateOf(false) }
     // The one cached cover, with the id it belongs to; a track whose
     // artwork failed or has not arrived yet keeps the gradient.
@@ -252,6 +307,27 @@ private fun Panel(
     // lit until its own answer; the pages light the tapped control.
     var pendingActionCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     val refreshGate = remember(pairing.baseUrl) { StateRefreshGate() }
+    var pcApps by remember(pairing.baseUrl) { mutableStateOf<PcAppsState>(PcAppsState.Loading) }
+    var pendingPcApps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var commands by remember(pairing.baseUrl) {
+        mutableStateOf<CommandsState>(CommandsState.Loading)
+    }
+    var pendingCommands by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Real logos, two kinds: the PC's extracted icons in memory by
+    // opaque app id, asked once per app rather than on a poll
+    // (net/PcAppIcons.kt), and images picked on the phone in private
+    // storage by the id a layout stores (data/TileLogoStore.kt).
+    val appContext = LocalContext.current.applicationContext
+    val logoStore = remember { TileLogoStore(appContext) }
+    val alertSound = remember { AlertSound(appContext) }
+    var customLogos by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var pcAppIcons by remember(pairing.baseUrl) {
+        mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+    }
+    val pcAppIconTracker = remember(pairing.baseUrl) { PcAppIconTracker() }
+    // The report the editor was opened over, frozen: polling carries
+    // on underneath, but nothing churns under a dragging finger.
+    var editorContext by remember { mutableStateOf<TileContext?>(null) }
     var followUpSequence by remember { mutableLongStateOf(0L) }
 
     /** A 401 ends the pairing once, however many calls were in flight. */
@@ -288,6 +364,10 @@ private fun Panel(
                 fresh.cpuPercent,
                 usedPercent(fresh.memory.usedBytes, fresh.memory.totalBytes),
             )
+            // Once per new episode, one sound even when both metrics
+            // raise in this poll; the same episode never sounds again.
+            if (alertTracker.drainNewlyRaised().isNotEmpty()) alertSound.play()
+            alertAutoDismissAtMs = alertTracker.nextAutoDismissAtMs()
             error = null
             failures = 0
         } catch (e: AgentException) {
@@ -302,6 +382,7 @@ private fun Panel(
                 // for thirty continuous seconds.
                 alertTracker.reset()
                 visibleAlerts = emptyList()
+                alertAutoDismissAtMs = null
             }
         }
     }
@@ -346,6 +427,20 @@ private fun Panel(
         delay(OPTIMISTIC_TOGGLE_TIMEOUT_MS)
         if (pendingPlaying?.sequence == pending.sequence) pendingPlaying = null
     }
+    // Ten seconds from its own raising, a banner dismisses itself,
+    // on this timer rather than whenever the next poll lands. The key
+    // is the deadline itself, which polls of the same episodes never
+    // move, so recomposition and one-second updates cannot restart it;
+    // a metric joining later keeps its own later deadline behind this
+    // one. Polling carries on dimmed and under settings or the editor,
+    // so the sound can play in all three, with the banner dimmed or
+    // behind the open screen and gone in ten seconds either way.
+    LaunchedEffect(alertAutoDismissAtMs) {
+        val deadline = alertAutoDismissAtMs ?: return@LaunchedEffect
+        delay((deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+        visibleAlerts = alertTracker.expire(SystemClock.uptimeMillis())
+        alertAutoDismissAtMs = alertTracker.nextAutoDismissAtMs()
+    }
     LaunchedEffect(pendingMuted) {
         val pending = pendingMuted ?: return@LaunchedEffect
         delay(OPTIMISTIC_TOGGLE_TIMEOUT_MS)
@@ -362,7 +457,8 @@ private fun Panel(
     val activity = LocalContext.current as? MainActivity
     val idleDimmer = remember { IdleDimmer(SystemClock.uptimeMillis(), settings.idleTimeoutMs) }
     val dimmed = remember { mutableStateOf(false) }
-    val dialogOpen = confirmUnpair || confirmControl != null || settingsOpen || mediaPickerOpen
+    val dialogOpen = confirmUnpair || confirmControl != null || settingsOpen ||
+        mediaPickerOpen || editorOpen
     DisposableEffect(activity) {
         activity?.panelTouchInterceptor = { event ->
             val touch = idleTouch(event.actionMasked)
@@ -458,6 +554,162 @@ private fun Panel(
             val tickStartedAtMs = SystemClock.uptimeMillis()
             refreshState()
             delay(pollDelayMs(tickStartedAtMs, SystemClock.uptimeMillis()))
+        }
+    }
+
+    // PC editor sync, beside the poll and never in its way: one check
+    // on arrival and then about every two seconds, which is prompt
+    // for a Save on either side and nothing like a second poll. The
+    // phone uploads only when its document's hash has moved, a pending
+    // editor save applies whole and is acknowledged, and every
+    // conflict is the pure decision in data/PanelConfigSync.kt. An
+    // older agent answers 404 or 405 once and sync stays off for the
+    // session; any other failure is silent, because the state poll is
+    // already saying honestly whether the PC is there.
+    var syncMark by remember(pairing.baseUrl) { mutableStateOf(initialSyncMark) }
+    var syncUnsupported by remember(pairing.baseUrl) { mutableStateOf(false) }
+    var rejectedSyncHash by remember(pairing.baseUrl) { mutableStateOf<String?>(null) }
+    val latestPanelConfig by rememberUpdatedState(
+        PanelConfig(firstName, layouts, settings),
+    )
+    val latestEditingOpen by rememberUpdatedState(settingsOpen || editorOpen)
+
+    /** A revoked pairing or an agent without sync; the rest is silence. */
+    fun handleSyncFailure(failure: AgentException) {
+        when {
+            failure.isRevokedPairing -> handleRevoked()
+            isPanelConfigUnsupported(failure.status) -> syncUnsupported = true
+        }
+    }
+
+    /**
+     * One validated editor document on the panel, with everything a
+     * Settings Save does: a new alert level starts its own thirty
+     * seconds and clears a showing banner, the new dim time runs in
+     * full from now and the panel wakes to show what arrived.
+     * Appearance, header and cards follow the settings and layout
+     * themselves; the start page was read when the panel opened, so
+     * it applies next launch and never yanks a swipe.
+     */
+    fun applySyncedConfig(config: PanelConfig, mark: SyncMark) {
+        alertTracker.setThreshold(config.settings.alertThreshold.percent)
+        visibleAlerts = emptyList()
+        alertAutoDismissAtMs = null
+        idleDimmer.setTimeout(config.settings.idleTimeoutMs, SystemClock.uptimeMillis())
+        dimmed.value = false
+        syncMark = mark
+        onSyncedConfigApplied(config, mark)
+        feedback = "PC editor changes applied"
+    }
+
+    suspend fun carryOutSync(
+        decision: PanelConfigSyncDecision,
+        config: PanelConfig,
+        hash: String,
+        mayRetryConflict: Boolean,
+    ) {
+        when (decision) {
+            PanelConfigSyncDecision.Nothing, PanelConfigSyncDecision.Deferred -> Unit
+            is PanelConfigSyncDecision.AdoptRevision -> {
+                syncMark = SyncMark(decision.revision, decision.hash)
+                onSyncMarkSaved(syncMark)
+            }
+            is PanelConfigSyncDecision.ApplyRemote -> applySyncedConfig(
+                decision.config,
+                SyncMark(decision.revision, decision.hash),
+            )
+            is PanelConfigSyncDecision.ApplyPending -> {
+                // Applied and stored before the acknowledgement, so a
+                // lost ack is only an ack to send again next check.
+                applySyncedConfig(
+                    decision.config,
+                    SyncMark(decision.revision, decision.hash),
+                )
+                try {
+                    withContext(Dispatchers.IO) {
+                        client.ackPanelConfig(pairing.token, decision.revision)
+                    }
+                } catch (e: AgentException) {
+                    handleSyncFailure(e)
+                }
+            }
+            is PanelConfigSyncDecision.AckPending -> try {
+                withContext(Dispatchers.IO) {
+                    client.ackPanelConfig(pairing.token, decision.revision)
+                }
+            } catch (e: AgentException) {
+                handleSyncFailure(e)
+            }
+            is PanelConfigSyncDecision.Upload -> try {
+                val revision = withContext(Dispatchers.IO) {
+                    client.uploadPanelConfig(pairing.token, decision.baseRevision, config)
+                }
+                syncMark = SyncMark(revision, hash)
+                onSyncMarkSaved(syncMark)
+                rejectedSyncHash = null
+            } catch (e: AgentException) {
+                when {
+                    e.status == 400 -> rejectedSyncHash = hash
+                    e.status == 409 && mayRetryConflict -> {
+                        // Something moved between the check and the
+                        // upload: look once more and carry out what is
+                        // true now — a pending save applied, or the
+                        // agent's revision adopted as the base of one
+                        // more upload. Never a loop.
+                        try {
+                            val remote = withContext(Dispatchers.IO) {
+                                client.panelConfig(pairing.token)
+                            }
+                            carryOutSync(
+                                panelConfigSyncDecision(
+                                    syncMark,
+                                    hash,
+                                    remote,
+                                    latestEditingOpen,
+                                    rejectedSyncHash,
+                                ),
+                                config,
+                                hash,
+                                mayRetryConflict = false,
+                            )
+                        } catch (again: AgentException) {
+                            handleSyncFailure(again)
+                        }
+                    }
+                    else -> handleSyncFailure(e)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pairing) {
+        while (true) {
+            if (!syncUnsupported) {
+                try {
+                    val remote = withContext(Dispatchers.IO) {
+                        client.panelConfig(pairing.token)
+                    }
+                    // What the phone has now, in the form both sides
+                    // store, so an unchanged panel hashes unchanged.
+                    val config = canonicalPanelConfig(latestPanelConfig)
+                    val hash = panelConfigHash(config)
+                    carryOutSync(
+                        panelConfigSyncDecision(
+                            syncMark,
+                            hash,
+                            remote,
+                            latestEditingOpen,
+                            rejectedSyncHash,
+                        ),
+                        config,
+                        hash,
+                        mayRetryConflict = true,
+                    )
+                } catch (e: AgentException) {
+                    handleSyncFailure(e)
+                }
+            }
+            delay(PANEL_CONFIG_SYNC_INTERVAL_MS)
         }
     }
 
@@ -686,6 +938,197 @@ private fun Panel(
         return snapshot.copy(media = media, volume = volume) to shownReceivedAtMs
     }
 
+    /**
+     * The programs chosen and the commands set up at the PC, asked on
+     * arrival, when the editor opens, and then quietly every ten
+     * seconds so one removed at the PC stops offering itself. An older
+     * agent has no such route and says 404: unsupported, not empty, and
+     * the local tiles carry on.
+     */
+    suspend fun refreshPcApps() {
+        try {
+            pcApps = PcAppsState.Ready(
+                withContext(Dispatchers.IO) { client.pcApps(pairing.token) },
+            )
+        } catch (e: AgentException) {
+            when {
+                e.isRevokedPairing -> handleRevoked()
+                e.status == 404 -> pcApps = PcAppsState.Unsupported
+                pcApps !is PcAppsState.Ready -> pcApps = PcAppsState.Unavailable
+            }
+        }
+    }
+    suspend fun refreshCommands() {
+        try {
+            commands = CommandsState.Ready(
+                withContext(Dispatchers.IO) { client.commands(pairing.token) },
+            )
+        } catch (e: AgentException) {
+            when {
+                e.isRevokedPairing -> handleRevoked()
+                e.status == 404 -> commands = CommandsState.Unsupported
+                commands !is CommandsState.Ready -> commands = CommandsState.Unavailable
+            }
+        }
+    }
+    LaunchedEffect(pairing, editorOpen) {
+        while (true) {
+            refreshPcApps()
+            refreshCommands()
+            delay(PC_APPS_INTERVAL_MS)
+        }
+    }
+
+    // Picked logos follow the saved layout: the ones it names are
+    // read from private storage, a missing or corrupt file simply
+    // leaves the drawn or PC icon, and files no saved tile names —
+    // replaced, removed or cancelled in the editor — are taken here,
+    // where Undo no longer needs them.
+    LaunchedEffect(layouts) {
+        val keep = layouts.tileLogoIds()
+        val loaded = withContext(Dispatchers.IO) {
+            logoStore.cleanup(keep)
+            keep.filter { it !in customLogos }
+                .mapNotNull { id -> logoStore.load(id)?.let { id to it.asImageBitmap() } }
+                .toMap()
+        }
+        customLogos = (customLogos + loaded).filterKeys { it in keep }
+    }
+
+    // The programs' real icons, off every polling path: each app the
+    // PC reports is asked once, a 404 from an older agent or an app
+    // with no icon is remembered for minutes rather than seconds,
+    // and a tile added in the editor already has its logo waiting.
+    val readyPcAppIds = (pcApps as? PcAppsState.Ready)?.apps?.map { it.id }.orEmpty()
+    LaunchedEffect(pairing, readyPcAppIds) {
+        if (readyPcAppIds.isEmpty()) return@LaunchedEffect
+        pcAppIcons = pcAppIcons.filterKeys { it in readyPcAppIds }
+        while (true) {
+            val toFetch = pcAppIconTracker.request(
+                readyPcAppIds,
+                SystemClock.uptimeMillis(),
+            )
+            try {
+                for (appId in toFetch) {
+                    try {
+                        val bytes = withContext(Dispatchers.IO) {
+                            client.pcAppIcon(pairing.token, appId)
+                        }
+                        val bitmap = withContext(Dispatchers.Default) {
+                            decodeLogoPng(bytes)
+                        }
+                        if (bitmap == null) {
+                            pcAppIconTracker.failed(appId, SystemClock.uptimeMillis())
+                        } else {
+                            pcAppIcons = pcAppIcons + (appId to bitmap.asImageBitmap())
+                            pcAppIconTracker.succeeded(appId)
+                        }
+                    } catch (e: AgentException) {
+                        if (e.isRevokedPairing) {
+                            toFetch.forEach(pcAppIconTracker::cancelled)
+                            handleRevoked()
+                            return@LaunchedEffect
+                        }
+                        pcAppIconTracker.failed(appId, SystemClock.uptimeMillis())
+                    }
+                }
+            } catch (e: CancellationException) {
+                // The app list moved on mid-fetch; nothing stays in flight.
+                toFetch.forEach(pcAppIconTracker::cancelled)
+                throw e
+            }
+            delay(PC_APP_ICON_CHECK_MS)
+        }
+    }
+
+    fun launchPcApp(app: PcApp) {
+        if (app.id in pendingPcApps) return
+        pendingPcApps = pendingPcApps + app.id
+        scope.launch {
+            try {
+                val message = withContext(Dispatchers.IO) {
+                    client.launchPcApp(pairing.token, app.id)
+                }
+                feedback = message.ifBlank { "${app.label} opened on the PC" }
+            } catch (e: AgentException) {
+                if (e.isRevokedPairing) {
+                    handleRevoked()
+                } else {
+                    // The agent's own words: removed, gone, needs
+                    // administrator rights, or would not start.
+                    feedback = e.message
+                    if (e.status == 404) refreshPcApps()
+                }
+            } finally {
+                pendingPcApps = pendingPcApps - app.id
+            }
+        }
+    }
+
+    fun runCommand(commandId: String, title: String) {
+        if (commandId in pendingCommands) return
+        pendingCommands = pendingCommands + commandId
+        scope.launch {
+            try {
+                val message = withContext(Dispatchers.IO) {
+                    client.runCommand(pairing.token, commandId)
+                }
+                feedback = message.ifBlank { "$title sent to the PC" }
+            } catch (e: AgentException) {
+                if (e.isRevokedPairing) {
+                    handleRevoked()
+                } else {
+                    // The agent's own words: removed since the list was
+                    // read, or a shortcut that would not run. Never a
+                    // success nobody reported.
+                    feedback = e.message
+                    if (e.status == 404) refreshCommands()
+                }
+            } finally {
+                pendingCommands = pendingCommands - commandId
+            }
+        }
+    }
+
+    /** One report and every callback a tile may need, handed down whole. */
+    fun tileContext(shown: DeckState, shownReceivedAtMs: Long): TileContext = TileContext(
+        state = shown,
+        artwork = artwork.value?.takeIf { it.first == shown.media.artworkId }?.second,
+        settings = settings,
+        ciRepo = ciRepo,
+        ciRun = ciRun,
+        receivedAtMs = shownReceivedAtMs,
+        battery = battery,
+        pcApps = pcApps,
+        commands = commands,
+        pcAppIcons = pcAppIcons,
+        customLogos = customLogos,
+        processSort = processSort,
+        onProcessSortChange = {
+            processSort = it
+            onProcessSortSaved(it)
+        },
+        runAction = ::runAction,
+        launchPcApp = ::launchPcApp,
+        runCommand = ::runCommand,
+        showFeedback = { feedback = it },
+        setVolume = ::setVolume,
+        onSeek = ::seek,
+        onVolumeInteracting = {
+            volumeDrags = (volumeDrags + if (it) 1 else -1).coerceAtLeast(0)
+        },
+        onSeekInteracting = {
+            seekDrags = (seekDrags + if (it) 1 else -1).coerceAtLeast(0)
+        },
+        pendingActions = pendingActionCounts.keys,
+        pendingPcApps = pendingPcApps,
+        pendingCommands = pendingCommands,
+        onConfirmRequest = { confirmControl = it },
+        mediaGraceEpoch = mediaGraceEpoch,
+        mediaSwitchPending = mediaSwitchPending,
+        onMediaSwitchRequest = { mediaPickerOpen = true },
+    )
+
     fun unpair() {
         scope.launch {
             // Best effort: even if the PC is unreachable, this phone forgets it.
@@ -809,50 +1252,16 @@ private fun Panel(
                             state = pagerState,
                             // Disabled only while a finger is on the volume
                             // slider or the seek bar, so that drag is theirs alone.
-                            userScrollEnabled = !volumeInteracting && !seekInteracting,
+                            userScrollEnabled = volumeDrags == 0 && seekDrags == 0,
                             pageSpacing = 10.dp,
                             beyondViewportPageCount = 1,
                             modifier = Modifier.fillMaxSize(),
                         ) { index ->
-                            when (PanelPage.entries[index]) {
-                                PanelPage.SYSTEM -> SystemPage(
-                                    shown,
-                                    processSort,
-                                    onProcessSortChange = {
-                                        processSort = it
-                                        onProcessSortSaved(it)
-                                    },
-                                )
-                                PanelPage.HOME -> HomePage(
-                                    shown,
-                                    // Only the cover for the track state is
-                                    // reporting; never the previous track's.
-                                    artwork.value
-                                        ?.takeIf { it.first == shown.media.artworkId }
-                                        ?.second,
-                                    settings,
-                                    ciRepo,
-                                    ciRun,
-                                    shownReceivedAtMs,
-                                    ::runAction,
-                                    ::setVolume,
-                                    ::seek,
-                                    volumeInteracting,
-                                    onVolumeInteracting = { volumeInteracting = it },
-                                    onSeekInteracting = { seekInteracting = it },
-                                    pendingActions = pendingActionCounts.keys,
-                                    onConfirmRequest = { confirmControl = it },
-                                    mediaGraceEpoch = mediaGraceEpoch,
-                                    mediaSwitchPending = mediaSwitchPending,
-                                    onMediaSwitchRequest = { mediaPickerOpen = true },
-                                )
-                                PanelPage.CONTROLS -> ControlsPage(
-                                    shown,
-                                    settings.controlIds,
-                                    ::runAction,
-                                    pendingActionCounts.keys,
-                                ) { confirmControl = it }
-                            }
+                            PanelGrid(
+                                layouts.page(PanelPage.entries[index]),
+                                tileContext(shown, shownReceivedAtMs),
+                                Modifier.fillMaxSize(),
+                            )
                         }
                     }
                 }
@@ -885,18 +1294,20 @@ private fun Panel(
         }
         if (visibleAlerts.isNotEmpty() && connected) {
             // A compact pill over the grid's top edge: thirty hot seconds
-            // said once, dismissible, and silent until the level clears.
+            // said once, sounded once, gone in ten seconds or on Dismiss,
+            // and silent until the level clears.
             Row(
                 Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 46.dp)
                     .clip(CircleShape)
-                    .background(Color(0xF22A1518))
-                    .border(1.dp, DeckRed.copy(alpha = 0.65f), CircleShape)
+                    // Neutral, so a chosen critical colour is never framed in red.
+                    .background(Color(0xF21C1C22))
+                    .border(1.dp, tokens.critical.copy(alpha = 0.65f), CircleShape)
                     .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(DeckRed))
+                Box(Modifier.size(7.dp).clip(CircleShape).background(tokens.critical))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     sustainedAlertText(visibleAlerts, settings.alertThreshold.percent ?: 90.0),
@@ -916,6 +1327,7 @@ private fun Panel(
                         .clickable {
                             alertTracker.dismiss(visibleAlerts)
                             visibleAlerts = alertTracker.visible()
+                            alertAutoDismissAtMs = alertTracker.nextAutoDismissAtMs()
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
@@ -975,19 +1387,46 @@ private fun Panel(
         SettingsScreen(
             firstName,
             settings,
-            // While disconnected the picker claims nothing about the PC.
-            availableActions = if (connected) state?.actions else null,
+            onEditLayout = {
+                // Freeze the report the editor opens over; a PC that
+                // is away gets honest shells, not its last numbers.
+                editorContext = state?.takeIf { connected }?.let { snapshot ->
+                    val (shown, shownReceivedAtMs) = shownState(snapshot)
+                    tileContext(shown, shownReceivedAtMs)
+                }
+                onEditorOpenChange(true)
+            },
             onDismiss = { onSettingsOpenChange(false) },
             onSave = { editedName, edited ->
                 // A new alert level starts its own thirty seconds;
                 // Off clears a banner already showing.
                 alertTracker.setThreshold(edited.alertThreshold.percent)
                 visibleAlerts = emptyList()
+                alertAutoDismissAtMs = null
                 // The new dim time runs in full from now, off included.
                 idleDimmer.setTimeout(edited.idleTimeoutMs, SystemClock.uptimeMillis())
                 dimmed.value = false
                 onSettingsOpenChange(false)
                 onSettingsSaved(editedName, edited)
+            },
+        )
+    }
+
+    if (editorOpen) {
+        LayoutEditor(
+            initial = layouts,
+            defaults = defaultPanelLayouts(settings.controlIds, settings.homeShortcutIds),
+            context = editorContext,
+            pcApps = pcApps,
+            commands = commands,
+            pcAppIcons = pcAppIcons,
+            customLogos = customLogos,
+            logoStore = logoStore,
+            onCustomLogo = { id, image -> customLogos = customLogos + (id to image) },
+            onDismiss = { onEditorOpenChange(false) },
+            onSave = {
+                onLayoutsSaved(it)
+                onEditorOpenChange(false)
             },
         )
     }
@@ -1024,6 +1463,15 @@ private fun Panel(
 private const val VOLUME_SEND_INTERVAL_MS = 80L
 
 private const val IDLE_TICK_MS = 1_000L
+
+/** Editor saves change at human speed; two seconds still feels prompt. */
+private const val PANEL_CONFIG_SYNC_INTERVAL_MS = 2_000L
+
+/** PC apps and commands change at human speed; ten seconds is plenty. */
+private const val PC_APPS_INTERVAL_MS = 10_000L
+
+/** Missing icons are retried in minutes; this only checks the clock. */
+private const val PC_APP_ICON_CHECK_MS = 60_000L
 
 private fun setWindowBrightness(activity: Activity?, brightness: Float) {
     val window = activity?.window ?: return

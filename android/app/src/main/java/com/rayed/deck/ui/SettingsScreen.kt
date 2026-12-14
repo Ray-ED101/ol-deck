@@ -23,25 +23,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -50,32 +50,29 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rayed.deck.model.Actions
 import com.rayed.deck.net.parseGitHubRepo
 import com.rayed.deck.util.AccentColour
 import com.rayed.deck.util.AlertThreshold
-import com.rayed.deck.util.CONTROL_TILE_COUNT
 import com.rayed.deck.util.CardCorners
+import com.rayed.deck.util.DEFAULT_CRITICAL_ARGB
+import com.rayed.deck.util.DEFAULT_WARNING_ARGB
 import com.rayed.deck.util.DeckThemeChoice
-import com.rayed.deck.util.HOME_SHORTCUT_COUNT
 import com.rayed.deck.util.IDLE_DIM_CHOICES
 import com.rayed.deck.util.IdleDimLevel
 import com.rayed.deck.util.MAX_FIRST_NAME_LENGTH
 import com.rayed.deck.util.PanelPage
 import com.rayed.deck.util.PanelSettings
 import com.rayed.deck.util.PanelTextSize
+import com.rayed.deck.util.colourChannel
+import com.rayed.deck.util.formatHexColour
 import com.rayed.deck.util.idleDimLabel
-import com.rayed.deck.util.isCompleteControlSelection
-import com.rayed.deck.util.isCompleteHomeShortcutSelection
 import com.rayed.deck.util.isValidFirstName
-import com.rayed.deck.util.knownTileIds
-import com.rayed.deck.util.moveTileId
 import com.rayed.deck.util.panelPageLabel
-import com.rayed.deck.util.tileActions
-import com.rayed.deck.util.toggleTileId
+import com.rayed.deck.util.parseHexColour
+import com.rayed.deck.util.withColourChannel
 
 /**
  * Panel settings as a full-screen portrait screen, like pairing:
@@ -92,17 +89,17 @@ import com.rayed.deck.util.toggleTileId
  * simply be cancelled (the top-processes sort is tapped in its own
  * card instead, and stored at once, so it is never part of this draft).
  *
- * [availableActions] is the PC's last word on its fixed actions, or null
- * while disconnected, when the picker claims nothing about the PC. An app
- * the PC does not have — or an agent too old to report it — can still be
- * chosen; its tile just stays disabled until the PC can run it.
+ * Tiles are not here any more. The layout editor is the one place to
+ * add, remove, move and resize them, so a picker and order arrows in
+ * Settings would only be a second, worse editor; the old selections
+ * were migrated into the first saved layout.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     firstName: String,
     settings: PanelSettings,
-    availableActions: Map<String, Boolean>?,
+    onEditLayout: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (String, PanelSettings) -> Unit,
 ) {
@@ -111,12 +108,11 @@ fun SettingsScreen(
     var idleMinutes by remember { mutableIntStateOf(settings.idleDimMinutes) }
     var use24Hour by remember { mutableStateOf(settings.use24HourClock) }
     var showSeconds by remember { mutableStateOf(settings.showClockSeconds) }
-    // Ordered lists, not sets: the order is the user's, and a draft
-    // carries it exactly until Save.
-    var controlIds by remember { mutableStateOf(settings.controlIds) }
-    var homeShortcutIds by remember { mutableStateOf(settings.homeShortcutIds) }
     var githubRepo by remember { mutableStateOf(settings.githubRepo) }
     var accent by remember { mutableStateOf(settings.accent) }
+    // The PC editor's custom accent, carried in the draft whole: an
+    // unrelated Save keeps it, and only tapping a preset clears it.
+    var customAccent by remember { mutableStateOf(settings.customAccent) }
     var theme by remember { mutableStateOf(settings.theme) }
     var corners by remember { mutableStateOf(settings.cardCorners) }
     var textSize by remember { mutableStateOf(settings.textSize) }
@@ -128,6 +124,10 @@ fun SettingsScreen(
     var alertThreshold by remember { mutableStateOf(settings.alertThreshold) }
     var showDate by remember { mutableStateOf(settings.showClockDate) }
     var showGitHubCi by remember { mutableStateOf(settings.showGitHubCi) }
+    var warningColour by remember { mutableStateOf(settings.warningColour) }
+    var criticalColour by remember { mutableStateOf(settings.criticalColour) }
+    // Which stress colour's picker is open, one at a time.
+    var editingStress by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun save() {
@@ -135,10 +135,6 @@ fun SettingsScreen(
         when {
             !isValidFirstName(name) -> error =
                 "Enter a first name of up to $MAX_FIRST_NAME_LENGTH characters."
-            !isCompleteControlSelection(controlIds) -> error =
-                "Choose exactly $CONTROL_TILE_COUNT control tiles."
-            !isCompleteHomeShortcutSelection(homeShortcutIds) -> error =
-                "Choose exactly $HOME_SHORTCUT_COUNT Home shortcuts."
             repo.isNotEmpty() && parseGitHubRepo(repo) == null -> error =
                 "The GitHub repository must be a plain owner/repo, or blank."
             else -> onSave(
@@ -147,10 +143,13 @@ fun SettingsScreen(
                     idleDimMinutes = idleMinutes,
                     use24HourClock = use24Hour,
                     showClockSeconds = showSeconds,
-                    controlIds = knownTileIds(controlIds),
-                    homeShortcutIds = knownTileIds(homeShortcutIds),
+                    // Kept as the layout migration's source; the
+                    // editor owns tiles now.
+                    controlIds = settings.controlIds,
+                    homeShortcutIds = settings.homeShortcutIds,
                     githubRepo = parseGitHubRepo(repo)?.toString().orEmpty(),
                     accent = accent,
+                    customAccent = customAccent,
                     theme = theme,
                     cardCorners = corners,
                     textSize = textSize,
@@ -162,6 +161,8 @@ fun SettingsScreen(
                     alertThreshold = alertThreshold,
                     showClockDate = showDate,
                     showGitHubCi = showGitHubCi,
+                    warningColour = warningColour,
+                    criticalColour = criticalColour,
                 ),
             )
         }
@@ -231,32 +232,99 @@ fun SettingsScreen(
                                     .clip(CircleShape)
                                     .background(Color(choice.argb))
                                     .border(
-                                        if (accent == choice) 3.dp else 1.dp,
+                                        if (customAccent == null && accent == choice) {
+                                            3.dp
+                                        } else {
+                                            1.dp
+                                        },
                                         // A white ring on the white swatch would say nothing.
                                         when {
-                                            accent != choice -> tokens.cardBorder
+                                            customAccent != null || accent != choice ->
+                                                tokens.cardBorder
                                             choice == AccentColour.WHITE -> TextMuted
                                             else -> Color.White
                                         },
                                         CircleShape,
                                     )
                                     .selectable(
-                                        selected = accent == choice,
+                                        selected = customAccent == null && accent == choice,
                                         role = Role.RadioButton,
-                                    ) { accent = choice }
+                                    ) {
+                                        accent = choice
+                                        customAccent = null
+                                    }
                                     .semantics { contentDescription = "${choice.label} accent" },
                             )
                         }
+                        // The editor's colour itself, while it is the
+                        // accent: shown and selected, never silently
+                        // dropped by opening this screen.
+                        customAccent?.let { custom ->
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(custom))
+                                    .border(3.dp, TextMuted, CircleShape)
+                                    .selectable(
+                                        selected = true,
+                                        role = Role.RadioButton,
+                                    ) {}
+                                    .semantics {
+                                        contentDescription =
+                                            "Custom accent ${formatHexColour(custom)}"
+                                    },
+                            )
+                        }
                     }
-                    Text(accent.label, color = TextSoft, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        customAccent?.let { "Custom ${formatHexColour(it)}" }
+                            ?: accent.label,
+                        color = TextSoft,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Graphs, sliders, selected states and the page dot. Warning " +
-                        "amber and red never change. Applies on Save.",
+                    "Graphs, sliders, selected states and the page dot. " +
+                        "Applies on Save.",
                     color = TextMuted,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                Text("Stress colours", color = TextSoft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "The parts of the CPU graph that were stressed, memory " +
+                        "and storage at those levels, and the sustained-load " +
+                        "banner. Any colour; applies on Save.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+                StressColourRow(
+                    label = "Warning",
+                    detail = "75% to 89%",
+                    argb = warningColour,
+                    defaultArgb = DEFAULT_WARNING_ARGB,
+                    expanded = editingStress == "warning",
+                    onToggle = {
+                        editingStress = if (editingStress == "warning") null else "warning"
+                    },
+                    onChange = { warningColour = it },
+                )
+                StressColourRow(
+                    label = "Critical",
+                    detail = "90% and over",
+                    argb = criticalColour,
+                    defaultArgb = DEFAULT_CRITICAL_ARGB,
+                    expanded = editingStress == "critical",
+                    onToggle = {
+                        editingStress = if (editingStress == "critical") null else "critical"
+                    },
+                    onChange = { criticalColour = it },
                 )
                 Spacer(Modifier.height(14.dp))
                 Text("Theme", color = TextSoft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -310,8 +378,9 @@ fun SettingsScreen(
                 ChoiceFlow(AlertThreshold.entries, alertThreshold, { it.label }) { alertThreshold = it }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Said once when CPU or memory stays at that level for 30 " +
-                        "seconds; Off never shows it.",
+                    "Sounded and said once when CPU or memory stays at that " +
+                        "level for 30 seconds, gone in 10 seconds; silent " +
+                        "mode stays silent, and Off never shows it.",
                     color = TextMuted,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -329,36 +398,27 @@ fun SettingsScreen(
                 ToggleRow("Seconds", showSeconds) { showSeconds = it }
                 ToggleRow("Date", showDate) { showDate = it }
                 Spacer(Modifier.height(18.dp))
-                TilePickerSection(
-                    title = "Home shortcuts",
-                    count = HOME_SHORTCUT_COUNT,
-                    selectedIds = homeShortcutIds,
-                    availableActions = availableActions,
-                    onChange = {
-                        homeShortcutIds = it
-                        error = null
-                    },
-                    onReset = {
-                        homeShortcutIds = Actions.defaultHomeShortcutIds
-                        error = null
-                    },
+                CardLabel("Layout")
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = onEditLayout,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.accent,
+                        contentColor = tokens.onAccent,
+                    ),
+                ) { Text("Edit layout", fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Drag, resize, remove and add tiles on every page, " +
+                        "including your own action, stat, note and PC app " +
+                        "tiles. The phone turns landscape for it; unsaved " +
+                        "settings here stay as they are.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                 )
                 Spacer(Modifier.height(18.dp))
-                TilePickerSection(
-                    title = "Controls tiles",
-                    count = CONTROL_TILE_COUNT,
-                    selectedIds = controlIds,
-                    availableActions = availableActions,
-                    onChange = {
-                        controlIds = it
-                        error = null
-                    },
-                    onReset = {
-                        controlIds = Actions.defaultControlIds
-                        error = null
-                    },
-                )
-                Spacer(Modifier.height(10.dp))
                 CardLabel("GitHub CI (optional)")
                 ToggleRow("Show on Clock card", showGitHubCi) { showGitHubCi = it }
                 DeckField(
@@ -408,150 +468,6 @@ fun SettingsScreen(
     }
 }
 
-/**
- * One picker, for the Home shortcuts or the Controls tiles: the fixed
- * catalogue to choose from (a chosen tile wears its place number), then
- * the chosen tiles in order with an arrow each way. Removing a tile
- * keeps the rest in their relative order and a new pick is appended
- * (util/ControlPicker.kt), so the arrows are the only thing that ever
- * rearranges what was arranged. All of it is the screen's draft.
- */
-@Composable
-private fun TilePickerSection(
-    title: String,
-    count: Int,
-    selectedIds: List<String>,
-    availableActions: Map<String, Boolean>?,
-    onChange: (List<String>) -> Unit,
-    onReset: () -> Unit,
-) {
-    val tokens = LocalDeckTokens.current
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CardLabel(title)
-        Text(
-            "Reset to default",
-            color = tokens.accent,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { onReset() }
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        )
-    }
-    Spacer(Modifier.height(4.dp))
-    Text(
-        "${selectedIds.size} of $count chosen. The number is where a tile " +
-            "sits; use the arrows under the list to change the order. An " +
-            "app not on the PC can still be chosen; its tile stays " +
-            "disabled until the PC has it.",
-        color = TextMuted,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    )
-    Spacer(Modifier.height(10.dp))
-    Actions.catalogue.chunked(2).forEach { pair ->
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            pair.forEach { action ->
-                val place = selectedIds.indexOf(action.id)
-                ControlChoice(
-                    title = action.title,
-                    icon = controlIcon(action.id, muted = false),
-                    selected = place >= 0,
-                    place = place.takeIf { it >= 0 }?.plus(1),
-                    // At the full count, the rest switch off until one
-                    // comes back off.
-                    enabled = place >= 0 || selectedIds.size < count,
-                    notOnPc = availableActions != null &&
-                        availableActions[action.id] != true,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    onChange(toggleTileId(selectedIds, action.id, count))
-                }
-            }
-            if (pair.size == 1) Spacer(Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(8.dp))
-    }
-    if (selectedIds.isNotEmpty()) {
-        Spacer(Modifier.height(6.dp))
-        CardLabel("$title order")
-        Spacer(Modifier.height(8.dp))
-        tileActions(selectedIds).forEachIndexed { index, action ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x0FFFFFFF))
-                    .border(1.dp, tokens.cardBorder, RoundedCornerShape(12.dp))
-                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "${index + 1}",
-                    color = TextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.width(20.dp),
-                )
-                DeckIconImage(
-                    controlIcon(action.id, muted = false),
-                    tokens.accentIcon,
-                    Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    action.title,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                OrderArrow(
-                    label = "\u2191",
-                    description = "Move ${action.title} earlier",
-                    enabled = index > 0,
-                ) { onChange(moveTileId(selectedIds, action.id, -1)) }
-                OrderArrow(
-                    label = "\u2193",
-                    description = "Move ${action.title} later",
-                    enabled = index < selectedIds.lastIndex,
-                ) { onChange(moveTileId(selectedIds, action.id, 1)) }
-            }
-            Spacer(Modifier.height(6.dp))
-        }
-    }
-}
-
-/** One order arrow; at the end it points to, it is simply off. */
-@Composable
-private fun OrderArrow(
-    label: String,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        Modifier
-            .size(36.dp)
-            .alpha(if (enabled) 1f else 0.3f)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0x14FFFFFF))
-            .semantics { contentDescription = description }
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = TextSoft, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-    }
-    Spacer(Modifier.width(6.dp))
-}
-
 @Composable
 private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val tokens = LocalDeckTokens.current
@@ -570,68 +486,6 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
-    }
-}
-
-@Composable
-private fun ControlChoice(
-    title: String,
-    icon: DeckIcon,
-    selected: Boolean,
-    place: Int?,
-    enabled: Boolean,
-    notOnPc: Boolean,
-    modifier: Modifier,
-    onToggle: () -> Unit,
-) {
-    val tokens = LocalDeckTokens.current
-    Row(
-        modifier
-            .alpha(if (enabled) 1f else 0.38f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) tokens.accentContainer else Color(0x0FFFFFFF))
-            .border(
-                1.dp,
-                if (selected) tokens.accent else tokens.cardBorder,
-                RoundedCornerShape(14.dp),
-            )
-            .toggleable(
-                value = selected,
-                enabled = enabled,
-                role = Role.Checkbox,
-                onValueChange = { onToggle() },
-            )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DeckIconImage(icon, tokens.accentIcon, Modifier.size(22.dp))
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (notOnPc) {
-                Text("Not on PC", color = DeckAmber, fontSize = 10.sp, maxLines = 1)
-            }
-        }
-        Box(
-            Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(if (selected) tokens.accent else Color.Transparent)
-                .border(1.dp, if (selected) tokens.accent else TextMuted, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected && place != null) {
-                // Its place in the order, not just a tick.
-                Text("$place", color = tokens.onAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-        }
     }
 }
 
@@ -680,4 +534,139 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
             ),
         )
     }
+}
+
+/** Starting points only; the sliders and hex field reach every colour. */
+private val STRESS_PRESETS = listOf(
+    0xFFFF9F0AL, 0xFFFF453AL, 0xFFFFD60AL, 0xFFFF6482L,
+    0xFFBF5AF2L, 0xFF2997FFL, 0xFF30D158L, 0xFFFFFFFFL,
+)
+
+/**
+ * One stress colour: its swatch and hex, and while open a picker of
+ * presets, red/green/blue sliders and a hex field, all editing the
+ * same draft colour. Hex that is not #RRGGBB is said so and never
+ * applied, so the draft always holds a real colour; no valid colour
+ * is refused, however dark.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StressColourRow(
+    label: String,
+    detail: String,
+    argb: Long,
+    defaultArgb: Long,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onChange: (Long) -> Unit,
+) {
+    val tokens = LocalDeckTokens.current
+    var hex by remember(label) { mutableStateOf(formatHexColour(argb)) }
+    fun apply(colour: Long) {
+        hex = formatHexColour(colour)
+        onChange(colour)
+    }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(Color(argb))
+                .border(1.dp, tokens.cardBorder, CircleShape)
+                .semantics { contentDescription = "$label stress colour" },
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, color = TextSoft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "$detail · ${formatHexColour(argb)}",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+        }
+        Text(
+            if (expanded) "Done" else "Change",
+            color = tokens.accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+    if (!expanded) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        STRESS_PRESETS.forEach { preset ->
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color(preset))
+                    .border(
+                        if (argb == preset) 3.dp else 1.dp,
+                        if (argb == preset) Color.White else tokens.cardBorder,
+                        CircleShape,
+                    )
+                    .clickable { apply(preset) }
+                    .semantics {
+                        contentDescription = "$label ${formatHexColour(preset)}"
+                    },
+            )
+        }
+    }
+    listOf("Red" to 16, "Green" to 8, "Blue" to 0).forEach { (name, shift) ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, color = TextMuted, fontSize = 12.sp, modifier = Modifier.width(44.dp))
+            Slider(
+                value = colourChannel(argb, shift).toFloat(),
+                onValueChange = { apply(withColourChannel(argb, shift, it.toInt())) },
+                valueRange = 0f..255f,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = tokens.accent,
+                    inactiveTrackColor = tokens.surfaceMuted,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                colourChannel(argb, shift).toString(),
+                color = TextMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.width(32.dp),
+            )
+        }
+    }
+    DeckField(
+        value = hex,
+        onValueChange = { typed ->
+            hex = typed
+            parseHexColour(typed)?.let(onChange)
+        },
+        placeholder = "#FF9F0A",
+        keyboardType = KeyboardType.Text,
+        enabled = true,
+    )
+    val note = when {
+        parseHexColour(hex) == null -> "Use #RRGGBB; the colour above is unchanged."
+        listOf(16, 8, 0).all { colourChannel(argb, it) < 70 } ->
+            "Very dark on these themes, but yours to choose."
+        else -> null
+    }
+    note?.let {
+        Spacer(Modifier.height(6.dp))
+        Text(it, color = TextMuted, fontSize = 12.sp, lineHeight = 16.sp)
+    }
+    if (argb != defaultArgb) {
+        TextButton(onClick = { apply(defaultArgb) }) {
+            Text(
+                "Reset to ${formatHexColour(defaultArgb)}",
+                color = TextSoft,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
 }

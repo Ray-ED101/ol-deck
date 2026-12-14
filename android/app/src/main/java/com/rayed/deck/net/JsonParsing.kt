@@ -9,8 +9,18 @@ import com.rayed.deck.model.MediaState
 import com.rayed.deck.model.MemoryState
 import com.rayed.deck.model.NetworkState
 import com.rayed.deck.model.ProcessRankings
+import com.rayed.deck.model.PcApp
+import com.rayed.deck.model.PcCommand
+import com.rayed.deck.model.PcCommandKind
 import com.rayed.deck.model.ProcessState
 import com.rayed.deck.model.VolumeState
+import com.rayed.deck.util.MAX_COMMAND_DETAIL_LENGTH
+import com.rayed.deck.util.MAX_COMMAND_LABEL_LENGTH
+import com.rayed.deck.util.MAX_PC_APP_LABEL_LENGTH
+import com.rayed.deck.util.TILE_ICON_NAMES
+import com.rayed.deck.util.cleanTileText
+import com.rayed.deck.util.isCommandId
+import com.rayed.deck.util.isPcAppId
 import com.rayed.deck.util.mediaTimeline
 import org.json.JSONArray
 import org.json.JSONException
@@ -120,6 +130,79 @@ object JsonParsing {
             throw AgentException("Pairing reply was incomplete. Try again.", e)
         }
     }
+
+    /**
+     * The programs chosen at the PC: opaque 32-hex ids and bounded
+     * labels, at most the agent's own twenty-four. An entry in any
+     * other shape costs only itself; a body that is not the list at
+     * all is an agent this phone does not understand. An empty list
+     * is ordinary — a PC where nobody chose an app yet.
+     */
+    fun parsePcApps(body: String): List<PcApp> {
+        val array = jsonObject(body).opt("apps") as? JSONArray
+            ?: throw AgentException("The PC sent an unexpected PC app list.")
+        val apps = mutableListOf<PcApp>()
+        for (index in 0 until array.length()) {
+            if (apps.size >= MAX_PC_APPS) break
+            val item = array.opt(index) as? JSONObject ?: continue
+            val id = (item.opt("id") as? String)?.takeIf(::isPcAppId) ?: continue
+            val label = cleanTileText(
+                item.opt("label") as? String,
+                MAX_PC_APP_LABEL_LENGTH,
+            ) ?: continue
+            if (apps.none { it.id == id }) apps += PcApp(id, label)
+        }
+        return apps
+    }
+
+    private const val MAX_PC_APPS = 24
+
+    /**
+     * The commands set up on the PC: opaque 32-hex ids, bounded labels,
+     * a kind this panel knows ("builtin" or "hotkey", never guessed at),
+     * at most forty. A display detail or icon name in any other shape
+     * is dropped to the plain tile rather than costing the command; an
+     * entry whose id, label or kind is not one costs only itself, and
+     * duplicates keep the first. A body that is not the list at all is
+     * an agent this phone does not understand, and an empty list is
+     * ordinary — a PC where nobody set a command up yet. Nothing here
+     * can carry shell text, a path or a key sequence: the only strings
+     * kept are the id, the label, the detail and a known icon name.
+     */
+    fun parseCommands(body: String): List<PcCommand> {
+        val array = jsonObject(body).opt("commands") as? JSONArray
+            ?: throw AgentException("The PC sent an unexpected command list.")
+        val commands = mutableListOf<PcCommand>()
+        for (index in 0 until array.length()) {
+            if (commands.size >= MAX_COMMANDS) break
+            val item = array.opt(index) as? JSONObject ?: continue
+            val id = (item.opt("id") as? String)?.takeIf(::isCommandId) ?: continue
+            val label = cleanTileText(
+                item.opt("label") as? String,
+                MAX_COMMAND_LABEL_LENGTH,
+            ) ?: continue
+            val kind = when (item.opt("kind")) {
+                "builtin" -> PcCommandKind.BUILTIN
+                "hotkey" -> PcCommandKind.HOTKEY
+                else -> continue
+            }
+            if (commands.none { it.id == id }) {
+                commands += PcCommand(
+                    id = id,
+                    label = label,
+                    kind = kind,
+                    detail = cleanTileText(
+                        item.opt("detail") as? String,
+                        MAX_COMMAND_DETAIL_LENGTH,
+                    ),
+                    icon = (item.opt("icon") as? String)?.takeIf { it in TILE_ICON_NAMES },
+                )
+            }
+        }
+        return commands
+    }
+
+    private const val MAX_COMMANDS = 40
 
     fun parseMessage(body: String): String = try {
         JSONObject(body).optString("message")

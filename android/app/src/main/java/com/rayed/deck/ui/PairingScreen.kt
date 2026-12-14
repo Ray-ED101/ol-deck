@@ -236,13 +236,19 @@ fun DeckField(
     keyboardType: KeyboardType,
     enabled: Boolean,
     capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
+    // A note is the one field with real lines in it, so it alone gets
+    // a return key and room to show a few of them; every other field
+    // here is a name, a code or an address, and stays one line.
+    multiline: Boolean = false,
 ) {
     val tokens = LocalDeckTokens.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         placeholder = { Text(placeholder, color = TextMuted) },
-        singleLine = true,
+        singleLine = !multiline,
+        minLines = if (multiline) 3 else 1,
+        maxLines = if (multiline) 6 else 1,
         enabled = enabled,
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,

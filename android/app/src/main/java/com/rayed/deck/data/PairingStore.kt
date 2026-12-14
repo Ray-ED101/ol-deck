@@ -9,17 +9,24 @@ import com.rayed.deck.net.prefillAddress
 import com.rayed.deck.util.AccentColour
 import com.rayed.deck.util.AlertThreshold
 import com.rayed.deck.util.CardCorners
+import com.rayed.deck.util.DEFAULT_CRITICAL_ARGB
 import com.rayed.deck.util.DEFAULT_IDLE_DIM_MINUTES
+import com.rayed.deck.util.DEFAULT_WARNING_ARGB
 import com.rayed.deck.util.DeckThemeChoice
 import com.rayed.deck.util.IdleDimLevel
+import com.rayed.deck.util.PanelLayouts
 import com.rayed.deck.util.PanelPage
 import com.rayed.deck.util.PanelTextSize
 import com.rayed.deck.util.PanelSettings
 import com.rayed.deck.util.ProcessSort
+import com.rayed.deck.util.defaultPanelLayouts
+import com.rayed.deck.util.formatHexColour
 import com.rayed.deck.util.isValidFirstName
+import com.rayed.deck.util.parseHexColour
 import com.rayed.deck.util.processSortFromStored
 import com.rayed.deck.util.sanitizePanelSettings
 import com.rayed.deck.util.storedChoice
+import com.rayed.deck.util.storedStressColour
 
 /**
  * The one paired PC, the last address paired with, the user's first
@@ -51,15 +58,25 @@ class PairingStore(context: Context) {
 
     fun save(pairing: Pairing) {
         val editor = prefs.edit()
-            .putString(KEY_URL, pairing.baseUrl)
-            .putString(KEY_TOKEN, pairing.token)
-            .putString(KEY_HOST, pairing.hostName)
+        .putString(KEY_URL, pairing.baseUrl)
+        .putString(KEY_TOKEN, pairing.token)
+        .putString(KEY_HOST, pairing.hostName)
         addressFromBaseUrl(pairing.baseUrl)?.let { remember(it, editor) }
         editor.apply()
     }
 
-    /** Forgets the PC and its token; the last address and first name stay. */
+    /**
+     * Forgets the PC and its token; the last address and first name
+     * stay. The editor-sync mark goes with the PC, so a revision or
+     * hash earned against one agent can never be spent against
+     * another, even at the same address.
+     */
     fun clear() {
+        settingsPrefs.edit()
+            .remove(KEY_SYNC_URL)
+            .remove(KEY_SYNC_REVISION)
+            .remove(KEY_SYNC_HASH)
+            .apply()
         val editor = prefs.edit()
         addressFromBaseUrl(prefs.getString(KEY_URL, null))?.let { remember(it, editor) }
         editor
@@ -106,6 +123,9 @@ class PairingStore(context: Context) {
                 AccentColour.entries,
                 AccentColour.BLUE,
             ),
+            // "#RRGGBB" from the PC editor, or no custom accent at
+            // all; a corrupt value is the preset, never a crash.
+            customAccent = parseHexColour(settingsPrefs.getString(KEY_CUSTOM_ACCENT, null)),
             theme = storedChoice(
                 settingsPrefs.getString(KEY_THEME, null),
                 DeckThemeChoice.entries,
@@ -141,38 +161,124 @@ class PairingStore(context: Context) {
             ),
             showClockDate = settingsPrefs.getBoolean(KEY_CLOCK_DATE, true),
             showGitHubCi = settingsPrefs.getBoolean(KEY_GITHUB_CI_SHOWN, true),
+            // "#RRGGBB" or the shipped colour; a panel saved before
+            // stress colours existed simply has neither key.
+            warningColour = storedStressColour(
+                settingsPrefs.getString(KEY_WARNING_COLOUR, null),
+                DEFAULT_WARNING_ARGB,
+            ),
+            criticalColour = storedStressColour(
+                settingsPrefs.getString(KEY_CRITICAL_COLOUR, null),
+                DEFAULT_CRITICAL_ARGB,
+            ),
         ),
     )
 
     fun savePanelSettings(settings: PanelSettings) {
-        val safe = sanitizePanelSettings(settings)
-        settingsPrefs.edit()
-            .putInt(KEY_IDLE_DIM, safe.idleDimMinutes)
-            .putBoolean(KEY_24_HOUR, safe.use24HourClock)
-            .putBoolean(KEY_SECONDS, safe.showClockSeconds)
-            .putString(KEY_CONTROLS, safe.controlIds.joinToString(","))
-            .putString(KEY_HOME_SHORTCUTS, safe.homeShortcutIds.joinToString(","))
-            .putString(KEY_GITHUB_REPO, safe.githubRepo)
-            .putString(KEY_ACCENT, safe.accent.name)
-            .putString(KEY_THEME, safe.theme.name)
-            .putString(KEY_CORNERS, safe.cardCorners.name)
-            .putString(KEY_TEXT_SIZE, safe.textSize.name)
-            .putString(KEY_START_PAGE, safe.startPage.name)
-            .putBoolean(KEY_HEADER_BATTERY, safe.showHeaderBattery)
-            .putBoolean(KEY_HEADER_PC, safe.showHeaderPcName)
-            .putBoolean(KEY_HEADER_CONNECTION, safe.showHeaderConnection)
-            .putString(KEY_DIM_LEVEL, safe.idleDimLevel.name)
-            .putString(KEY_ALERT_THRESHOLD, safe.alertThreshold.name)
-            .putBoolean(KEY_CLOCK_DATE, safe.showClockDate)
-            .putBoolean(KEY_GITHUB_CI_SHOWN, safe.showGitHubCi)
-            .apply()
+        putPanelSettings(settingsPrefs.edit(), sanitizePanelSettings(settings)).apply()
     }
+
+    private fun putPanelSettings(
+        editor: SharedPreferences.Editor,
+        safe: PanelSettings,
+    ): SharedPreferences.Editor = editor
+        .putInt(KEY_IDLE_DIM, safe.idleDimMinutes)
+        .putBoolean(KEY_24_HOUR, safe.use24HourClock)
+        .putBoolean(KEY_SECONDS, safe.showClockSeconds)
+        .putString(KEY_CONTROLS, safe.controlIds.joinToString(","))
+        .putString(KEY_HOME_SHORTCUTS, safe.homeShortcutIds.joinToString(","))
+        .putString(KEY_GITHUB_REPO, safe.githubRepo)
+        .putString(KEY_ACCENT, safe.accent.name)
+        .putString(KEY_THEME, safe.theme.name)
+        .putString(KEY_CORNERS, safe.cardCorners.name)
+        .putString(KEY_TEXT_SIZE, safe.textSize.name)
+        .putString(KEY_START_PAGE, safe.startPage.name)
+        .putBoolean(KEY_HEADER_BATTERY, safe.showHeaderBattery)
+        .putBoolean(KEY_HEADER_PC, safe.showHeaderPcName)
+        .putBoolean(KEY_HEADER_CONNECTION, safe.showHeaderConnection)
+        .putString(KEY_DIM_LEVEL, safe.idleDimLevel.name)
+        .putString(KEY_ALERT_THRESHOLD, safe.alertThreshold.name)
+        .putBoolean(KEY_CLOCK_DATE, safe.showClockDate)
+        .putBoolean(KEY_GITHUB_CI_SHOWN, safe.showGitHubCi)
+        .putString(KEY_WARNING_COLOUR, formatHexColour(safe.warningColour))
+        .putString(KEY_CRITICAL_COLOUR, formatHexColour(safe.criticalColour))
+        .also {
+            // Absent is no custom accent; a preset pick removes the
+            // key rather than storing a colour nobody chose.
+            val custom = safe.customAccent
+            if (custom == null) {
+                it.remove(KEY_CUSTOM_ACCENT)
+            } else {
+                it.putString(KEY_CUSTOM_ACCENT, formatHexColour(custom))
+            }
+        }
 
     /**
      * The top-processes sort, kept apart from the settings screen's
      * draft: it is tapped in its card, so it is stored the moment it
      * changes and a cancelled dialog can never take it back.
      */
+    /**
+     * The saved layout, or the shipped panel with the old picker
+     * choices migrated in. The picker selections stay in settings
+     * storage as that migration's source and the reset's starting
+     * point; the layout itself is one versioned string apart from
+     * them (data/LayoutCodec.kt), so Settings Save can never wipe it.
+     */
+    fun panelLayouts(settings: PanelSettings): PanelLayouts = decodePanelLayouts(
+        settingsPrefs.getString(KEY_LAYOUT, null),
+        defaultPanelLayouts(settings.controlIds, settings.homeShortcutIds),
+    )
+
+    fun savePanelLayouts(layouts: PanelLayouts) {
+        settingsPrefs.edit().putString(KEY_LAYOUT, encodePanelLayouts(layouts)).apply()
+    }
+
+    /**
+     * The editor-sync mark for [baseUrl], apart from the settings and
+     * layout it describes. A mark kept for any other address is no
+     * mark at all, belt to unpairing's braces: this phone starts as
+     * the source of truth with every PC it pairs with.
+     */
+    fun syncMark(baseUrl: String): SyncMark {
+        if (settingsPrefs.getString(KEY_SYNC_URL, null) != baseUrl) return SyncMark()
+        val revision = settingsPrefs.getLong(KEY_SYNC_REVISION, 0L)
+        val hash = settingsPrefs.getString(KEY_SYNC_HASH, null)
+            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+        return if (revision >= 1L && hash != null) SyncMark(revision, hash) else SyncMark()
+    }
+
+    fun saveSyncMark(baseUrl: String, mark: SyncMark) {
+        putSyncMark(settingsPrefs.edit(), baseUrl, mark).apply()
+    }
+
+    /**
+     * One validated editor document applied whole: settings, layout
+     * and the sync mark in a single settings edit, the name with them.
+     * Nothing here is called with a document that did not validate
+     * entire (data/PanelConfig.kt), and the pairing, its token and
+     * the process sort are not the editor's to touch.
+     */
+    fun saveSyncedConfig(baseUrl: String, config: PanelConfig, mark: SyncMark) {
+        val editor = settingsPrefs.edit()
+        putPanelSettings(editor, sanitizePanelSettings(config.settings))
+        editor.putString(KEY_LAYOUT, encodePanelLayouts(config.layout))
+        putSyncMark(editor, baseUrl, mark).apply()
+        saveFirstName(config.name)
+    }
+
+    private fun putSyncMark(
+        editor: SharedPreferences.Editor,
+        baseUrl: String,
+        mark: SyncMark,
+    ): SharedPreferences.Editor = editor
+        .putString(KEY_SYNC_URL, baseUrl)
+        .putLong(KEY_SYNC_REVISION, mark.revision)
+        .also {
+            val hash = mark.hash
+            if (hash == null) it.remove(KEY_SYNC_HASH) else it.putString(KEY_SYNC_HASH, hash)
+        }
+
     fun processSort(): ProcessSort =
         processSortFromStored(settingsPrefs.getString(KEY_PROCESS_SORT, null))
 
@@ -204,6 +310,7 @@ class PairingStore(context: Context) {
         const val KEY_CONTROLS = "controlIds"
         const val KEY_HOME_SHORTCUTS = "homeShortcutIds"
         const val KEY_PROCESS_SORT = "processSort"
+        const val KEY_LAYOUT = "panelLayoutV1"
         const val KEY_GITHUB_REPO = "githubRepo"
         const val KEY_ACCENT = "accentColour"
         const val KEY_THEME = "deckTheme"
@@ -217,5 +324,11 @@ class PairingStore(context: Context) {
         const val KEY_ALERT_THRESHOLD = "alertThreshold"
         const val KEY_CLOCK_DATE = "showClockDate"
         const val KEY_GITHUB_CI_SHOWN = "showGitHubCi"
+        const val KEY_WARNING_COLOUR = "warningColour"
+        const val KEY_CRITICAL_COLOUR = "criticalColour"
+        const val KEY_CUSTOM_ACCENT = "customAccent"
+        const val KEY_SYNC_URL = "panelConfigSyncUrl"
+        const val KEY_SYNC_REVISION = "panelConfigSyncRevision"
+        const val KEY_SYNC_HASH = "panelConfigSyncHash"
     }
 }

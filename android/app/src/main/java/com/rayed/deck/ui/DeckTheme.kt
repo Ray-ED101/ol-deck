@@ -12,14 +12,15 @@ import com.rayed.deck.util.AccentColour
 import com.rayed.deck.util.CardCorners
 import com.rayed.deck.util.DeckThemeChoice
 import com.rayed.deck.util.PanelSettings
+import com.rayed.deck.util.readableOnColour
 
 /**
  * The panel's design tokens: everything the customization pack can
  * change, resolved once from the settings and handed down the tree, so
  * no card decides colours or corners for itself. The fixed palette in
- * Components.kt keeps only what never changes — warning amber and red,
- * the connected green, text greys — because those mean the same thing
- * under every accent and theme.
+ * Components.kt keeps only what never changes — the connected green,
+ * the error and destructive reds, text greys. The usage stress colours
+ * are tokens here instead, because settings can choose them.
  *
  * [accentContainer] is the accent as a lit surface (a pending tile, a
  * chosen picker row) and [accentIcon] its drawn-icon tint; both keep
@@ -40,14 +41,23 @@ data class DeckTokens(
     val surfaceMuted: Color,
     val cardRadius: Dp,
     val innerRadius: Dp,
+    /** Usage stress only: high and critical, as settings chose them. */
+    val warning: Color,
+    val critical: Color,
 )
 
 val LocalDeckTokens = staticCompositionLocalOf { deckTokens(PanelSettings()) }
 
 /** Settings resolved to tokens; the defaults are the shipped panel exactly. */
 fun deckTokens(settings: PanelSettings): DeckTokens {
-    val accent = Color(settings.accent.argb)
-    val blue = settings.accent == AccentColour.BLUE
+    // A custom accent from the PC editor wins over the preset, and
+    // is never the shipped blue however close its hex: its icon and
+    // container are its own, and what sits on it is computed for
+    // contrast (util/Customization.kt). The presets keep the pairings
+    // they shipped with.
+    val customAccent = settings.customAccent
+    val accent = Color(customAccent ?: settings.accent.argb)
+    val blue = customAccent == null && settings.accent == AccentColour.BLUE
     // Black is the approved palette untouched; soft dark lifts the
     // whole stack a step, OLED minimal drops cards to near-black flat
     // with only a hairline saying where they end.
@@ -79,9 +89,13 @@ fun deckTokens(settings: PanelSettings): DeckTokens {
     }
     return DeckTokens(
         accent = accent,
-        onAccent = when (settings.accent) {
-            AccentColour.BLUE, AccentColour.PURPLE -> Color.White
-            else -> Color.Black
+        onAccent = if (customAccent != null) {
+            Color(readableOnColour(customAccent))
+        } else {
+            when (settings.accent) {
+                AccentColour.BLUE, AccentColour.PURPLE -> Color.White
+                else -> Color.Black
+            }
         },
         accentIcon = if (blue) Color(0xFF64B5FF) else accent,
         accentContainer = if (blue) Color(0xFF14202E) else accent.copy(alpha = 0.16f),
@@ -104,6 +118,8 @@ fun deckTokens(settings: PanelSettings): DeckTokens {
             CardCorners.DEFAULT -> 12.dp
             CardCorners.ROUND -> 16.dp
         },
+        warning = Color(settings.warningColour),
+        critical = Color(settings.criticalColour),
     )
 }
 

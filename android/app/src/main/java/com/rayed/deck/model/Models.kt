@@ -1,7 +1,8 @@
 package com.rayed.deck.model
 
 // Protocol v1 shapes, mirroring the agent's Dtos.cs. The phone only ever
-// displays these and sends fixed action ids back; it never sends commands.
+// displays these and sends fixed action ids and opaque ids the agent
+// issued back; it never sends shell text, paths or key sequences.
 // Fields an older agent does not send are null or false here, never
 // invented, so a new panel keeps working against an old agent.
 
@@ -116,6 +117,32 @@ data class DeckState(
     fun isAvailable(actionId: String): Boolean = actions[actionId] == true
 }
 
+/**
+ * One program chosen at the PC, as the phone may see it: an opaque id
+ * and a label. Never a path or an argument, and a launch names the id
+ * and nothing else.
+ */
+data class PcApp(val id: String, val label: String)
+
+/** Whether a command was built into Windows or set up as a hotkey. */
+enum class PcCommandKind { BUILTIN, HOTKEY }
+
+/**
+ * One command set up on the PC, as the phone may see it: an opaque id,
+ * a label, whether it is a built-in Windows shortcut or a custom
+ * hotkey stored agent-side, a display detail such as "Win+Shift+S",
+ * and a drawn-icon name. Never shell text, a path, an argument or a
+ * key sequence the phone could replay; running one names the id and
+ * nothing else.
+ */
+data class PcCommand(
+    val id: String,
+    val label: String,
+    val kind: PcCommandKind,
+    val detail: String? = null,
+    val icon: String? = null,
+)
+
 data class Pairing(val baseUrl: String, val token: String, val hostName: String)
 
 /** A fixed agent action as shown on the panel. Ids are the agent's allowlist. */
@@ -142,9 +169,9 @@ object Actions {
     const val MEDIA_NEXT = "media-next"
 
     /**
-     * Every tile the Controls and Home shortcut pickers can offer, in
-     * the fixed order the pickers list them; where a chosen tile sits
-     * on the panel is the user's own order (util/ControlPicker.kt).
+     * Every fixed action a tile can run, in the order the editor's add
+     * sheet lists them; where a tile sits is the layout's business
+     * (util/PanelLayout.kt).
      * Nothing the agent cannot do, and no shutdown or restart. An older
      * agent simply never reports the newer ids, so those tiles read as
      * not on the PC until it is updated.
@@ -167,12 +194,12 @@ object Actions {
         DeckAction(DISPLAY_OFF, "Display Off", "Turn the screens off"),
     )
 
-    /** The eight tiles the panel shipped with; also the picker reset. */
+    /** The eight tiles the panel shipped with; also the layout reset. */
     val defaultControlIds = listOf(
         CHROME, VSCODE, FILES, PREMIERE, TASK_MANAGER, SETTINGS, MUTE_VOLUME, LOCK_PC,
     )
 
-    /** The four Home shortcuts the panel shipped with; also the reset. */
+    /** The four Home shortcuts the panel shipped with; also the layout reset. */
     val defaultHomeShortcutIds = listOf(CHROME, VSCODE, FILES, LOCK_PC)
 
     /** Controls worth a confirmation before anything is sent. */

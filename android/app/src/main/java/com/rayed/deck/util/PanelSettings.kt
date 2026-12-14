@@ -8,8 +8,8 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Everything the panel settings screen can change, stored only on the
- * phone. The first name is not here: it predates settings and keeps its
+ * Everything the panel settings screen can change, stored on the
+ * phone and synced with the paired PC's editor (data/PanelConfig.kt). The first name is not here: it predates settings and keeps its
  * own storage and validation (FirstName.kt). [githubRepo] is blank when
  * the optional CI line is off, which is how the panel ships; no
  * repository is ever built in.
@@ -28,6 +28,12 @@ data class PanelSettings(
     // the panel as shipped, so an upgrade looks and behaves exactly as
     // before until something is picked in settings.
     val accent: AccentColour = AccentColour.BLUE,
+    /**
+     * A custom accent from the PC editor, opaque ARGB, or null for
+     * [accent]. It wins over the preset while set; picking a preset on
+     * the phone clears it, and an unrelated Settings Save keeps it.
+     */
+    val customAccent: Long? = null,
     val theme: DeckThemeChoice = DeckThemeChoice.BLACK,
     val cardCorners: CardCorners = CardCorners.DEFAULT,
     val textSize: PanelTextSize = PanelTextSize.DEFAULT,
@@ -41,6 +47,9 @@ data class PanelSettings(
     val showClockDate: Boolean = true,
     /** Hides the CI line without forgetting [githubRepo]. */
     val showGitHubCi: Boolean = true,
+    /** Usage stress colours, opaque ARGB (util/Customization.kt). */
+    val warningColour: Long = DEFAULT_WARNING_ARGB,
+    val criticalColour: Long = DEFAULT_CRITICAL_ARGB,
 ) {
     /** The idle timeout for the dimmer, or null when dimming is off. */
     val idleTimeoutMs: Long?
@@ -68,6 +77,9 @@ fun sanitizePanelSettings(stored: PanelSettings): PanelSettings = stored.copy(
     controlIds = sanitizeControlIds(stored.controlIds),
     homeShortcutIds = sanitizeHomeShortcutIds(stored.homeShortcutIds),
     githubRepo = parseGitHubRepo(stored.githubRepo)?.toString().orEmpty(),
+    customAccent = stored.customAccent?.takeIf { it in 0xFF000000L..0xFFFFFFFFL },
+    warningColour = safeStressColour(stored.warningColour, DEFAULT_WARNING_ARGB),
+    criticalColour = safeStressColour(stored.criticalColour, DEFAULT_CRITICAL_ARGB),
 )
 
 /** "Off", "1 min", "5 min" and so on, for the settings chips. */

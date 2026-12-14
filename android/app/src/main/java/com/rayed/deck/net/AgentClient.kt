@@ -1,6 +1,16 @@
 package com.rayed.deck.net
 
+import com.rayed.deck.data.MAX_PANEL_CONFIG_BYTES
+import com.rayed.deck.data.PanelConfig
+import com.rayed.deck.data.RemotePanelConfig
+import com.rayed.deck.data.encodePanelConfig
+import com.rayed.deck.data.parsePanelConfigRevision
+import com.rayed.deck.data.parseRemotePanelConfig
 import com.rayed.deck.model.DeckState
+import com.rayed.deck.model.PcApp
+import com.rayed.deck.model.PcCommand
+import com.rayed.deck.util.isCommandId
+import com.rayed.deck.util.isPcAppId
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -90,6 +100,97 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
             request("POST", "/api/v1/media/select", token, mediaSelectBody(sessionId)),
         )
 
+    /**
+     * The programs chosen at the PC. An older agent has no such route
+     * and answers 404, which is how the panel knows PC app tiles are
+     * not on offer rather than none being chosen.
+     */
+    fun pcApps(token: String): List<PcApp> =
+        JsonParsing.parsePcApps(request("GET", "/api/v1/custom-apps", token, null))
+
+    /**
+     * Opens one PC app. The opaque id is the whole request — no body,
+     * so there is nowhere for a path, an argument or a command to go —
+     * and only an id in the shape the agent issues ever reaches a URL.
+     * A 404 is an app removed at the PC, a 409 one that is gone, needs
+     * administrator rights or would not start; both carry the agent's
+     * own words.
+     */
+    fun launchPcApp(token: String, appId: String): String {
+        if (!isPcAppId(appId)) {
+            throw AgentException("That PC app tile is not one this phone will use.")
+        }
+        return JsonParsing.parseMessage(
+            request("POST", "/api/v1/custom-apps/$appId/launch", token, null),
+        )
+    }
+
+    /**
+     * The commands set up on the PC — built-in Windows shortcuts and
+     * custom hotkeys, chosen and stored there. An older agent has no
+     * such route and answers 404, which is how the panel knows command
+     * tiles are not on offer rather than none being set up.
+     */
+    fun commands(token: String): List<PcCommand> =
+        JsonParsing.parseCommands(request("GET", "/api/v1/commands", token, null))
+
+    /**
+     * Runs one PC command. The opaque id is the whole request — no
+     * body, so there is nowhere for shell text, a path, an argument or
+     * a key sequence to go — and only an id in the shape the agent
+     * issues ever reaches a URL. A 404 is a command removed at the PC
+     * (or an agent too old for the route), a 409 one that would not
+     * run; both carry the agent's own words where it sent any.
+     */
+    fun runCommand(token: String, commandId: String): String {
+        if (!isCommandId(commandId)) {
+            throw AgentException("That command tile is not one this phone will use.")
+        }
+        return JsonParsing.parseMessage(
+            request("POST", "/api/v1/commands/$commandId/run", token, null),
+        )
+    }
+
+    /**
+     * The synced config document and any pending editor save
+     * (data/PanelConfig.kt), capped at [MAX_PANEL_CONFIG_BYTES] like
+     * every other body this route carries. An older agent has no such
+     * route and answers 404 or 405, which is how the panel knows
+     * editor sync is simply off; an answer that is not that shape, or
+     * past the cap, is an ordinary failure the next check may outlive.
+     */
+    fun panelConfig(token: String): RemotePanelConfig =
+        parseRemotePanelConfig(
+            request("GET", "/api/v1/panel-config", token, null, MAX_PANEL_CONFIG_BYTES),
+        ) ?: throw AgentException("The PC sent a panel config this phone will not use.")
+
+    /**
+     * Uploads the phone's document against the revision it was based
+     * on, and returns the agent's new revision. A 409 is a stale base
+     * or a pending editor save, a 400 a document the agent refused;
+     * both keep their status for the sync decision. A document past
+     * the shared cap is never sent at all.
+     */
+    fun uploadPanelConfig(token: String, baseRevision: Long, config: PanelConfig): Long {
+        val body = JSONObject()
+            .put("baseRevision", baseRevision)
+            .put("config", encodePanelConfig(config))
+            .toString()
+        if (body.toByteArray(Charsets.UTF_8).size > MAX_PANEL_CONFIG_BYTES) {
+            throw AgentException("This panel config is too large to sync.")
+                .apply { status = 400 }
+        }
+        return parsePanelConfigRevision(
+            request("PUT", "/api/v1/panel-config", token, body, MAX_PANEL_CONFIG_BYTES),
+        ) ?: throw AgentException("The PC did not say which revision it saved.")
+    }
+
+    /** A pending editor save, applied on the phone, is the synced one now. */
+    fun ackPanelConfig(token: String, revision: Long) {
+        val body = JSONObject().put("revision", revision).toString()
+        request("POST", "/api/v1/panel-config/ack", token, body, MAX_PANEL_CONFIG_BYTES)
+    }
+
     fun unpair(token: String) {
         request("POST", "/api/v1/unpair", token, null)
     }
@@ -104,16 +205,57 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
     fun artwork(token: String, artworkId: String): ByteArray {
         val id = validArtworkId(artworkId)
             ?: throw AgentException("The PC sent an artwork id this phone will not use.")
-        val connection = open("GET", "/api/v1/media/artwork/$id", token, null, "image/*")
+        return binary(
+            "/api/v1/media/artwork/$id",
+            token,
+            "image/*",
+            MAX_ARTWORK_BYTES,
+            "The PC sent artwork this phone will not use.",
+        )
+    }
+
+    /**
+     * One PC app's real logo, as the agent extracted it: a PNG of at
+     * most [MAX_PC_APP_ICON_BYTES], asked for by the opaque id alone.
+     * A 404 is an older agent, an app with no icon or one removed at
+     * the PC, and a 400 an id the agent will not take; either way the
+     * tile keeps its generic drawing. The PNG signature is checked
+     * here, before any decoder sees the bytes, and a 401 still means
+     * the pairing was revoked.
+     */
+    fun pcAppIcon(token: String, appId: String): ByteArray {
+        if (!isPcAppId(appId)) {
+            throw AgentException("That PC app tile is not one this phone will use.")
+        }
+        val bytes = binary(
+            "/api/v1/custom-apps/$appId/icon",
+            token,
+            "image/png",
+            MAX_PC_APP_ICON_BYTES,
+            "The PC sent a logo this phone will not use.",
+        )
+        if (!isPng(bytes)) {
+            throw AgentException("The PC sent a logo this phone will not use.")
+        }
+        return bytes
+    }
+
+    /** One capped binary body; oversized and empty are both refused. */
+    private fun binary(
+        path: String,
+        token: String,
+        accept: String,
+        maxBytes: Int,
+        refused: String,
+    ): ByteArray {
+        val connection = open("GET", path, token, null, accept)
         try {
             val status = connection.responseCode
             if (status !in 200..299) {
                 throw AgentException(defaultMessage(status)).apply { this.status = status }
             }
-            val bytes = connection.inputStream.use { readCapped(it, MAX_ARTWORK_BYTES) }
-            if (bytes == null || bytes.isEmpty()) {
-                throw AgentException("The PC sent artwork this phone will not use.")
-            }
+            val bytes = connection.inputStream.use { readCapped(it, maxBytes) }
+            if (bytes == null || bytes.isEmpty()) throw AgentException(refused)
             return bytes
         } catch (e: AgentException) {
             throw e
@@ -124,7 +266,13 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
         }
     }
 
-    private fun request(method: String, path: String, token: String?, body: String?): String {
+    private fun request(
+        method: String,
+        path: String,
+        token: String?,
+        body: String?,
+        maxBytes: Int? = null,
+    ): String {
         val connection = open(method, path, token, body, "application/json")
         try {
             if (body != null) {
@@ -132,7 +280,20 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
             }
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            // A capped route reads at most one byte past its cap, so a
+            // broken or hostile answer is refused, never held whole.
+            val text = if (maxBytes == null) {
+                stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            } else {
+                if (stream == null) {
+                    ""
+                } else {
+                    val bytes = stream.use { readCapped(it, maxBytes) }
+                        ?: throw AgentException("The PC sent more than this phone will read.")
+                            .apply { this.status = status }
+                    String(bytes, Charsets.UTF_8)
+                }
+            }
             if (status !in 200..299) {
                 throw AgentException(agentErrorMessage(status, text))
                     .apply { this.status = status }

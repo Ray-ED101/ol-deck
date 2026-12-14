@@ -24,6 +24,7 @@ import kotlin.math.sin
 enum class DeckIcon {
     BROWSER, BROWSER_WINDOW, COMPASS, CODE, FOLDER, FILM, IMAGE, NOTE, CALCULATOR,
     ACTIVITY, GEAR, SPEAKER, SPEAKER_MUTED, LOCK, MOON, DISPLAY_OFF, MUSIC, LAYERS, CHECK,
+    CAMERA, RECORD, KEYBOARD, CLIPBOARD, DESKTOP, SEARCH,
 }
 
 @Composable
@@ -271,6 +272,49 @@ fun DeckIconImage(icon: DeckIcon, color: Color, modifier: Modifier = Modifier) {
             }
             DeckIcon.CHECK -> {
                 polyline(listOf(p(0.16f, 0.55f), p(0.41f, 0.80f), p(0.86f, 0.22f)))
+            }
+            DeckIcon.CAMERA -> {
+                // A plain camera: body, raised top, lens and its dot.
+                roundedBox(0.10f, 0.30f, 0.90f, 0.84f, 0.08f)
+                polyline(listOf(
+                    p(0.34f, 0.30f), p(0.42f, 0.18f), p(0.58f, 0.18f), p(0.66f, 0.30f),
+                ))
+                drawCircle(color, radius = 0.17f * s, center = p(0.5f, 0.57f), style = stroke)
+                drawCircle(color, radius = 0.035f * s, center = p(0.5f, 0.57f))
+                drawCircle(color, radius = 0.028f * s, center = p(0.79f, 0.41f))
+            }
+            DeckIcon.RECORD -> {
+                // The record mark itself: a filled disc in its ring.
+                drawCircle(color, radius = 0.38f * s, center = p(0.5f, 0.5f), style = stroke)
+                drawCircle(color, radius = 0.19f * s, center = p(0.5f, 0.5f))
+            }
+            DeckIcon.KEYBOARD -> {
+                roundedBox(0.08f, 0.24f, 0.92f, 0.76f, 0.07f)
+                listOf(0.22f, 0.37f, 0.50f, 0.63f, 0.78f).forEach { x ->
+                    listOf(0.39f, 0.53f).forEach { y ->
+                        drawCircle(color, radius = 0.026f * s, center = p(x, y))
+                    }
+                }
+                line(p(0.32f, 0.67f), p(0.68f, 0.67f))
+            }
+            DeckIcon.CLIPBOARD -> {
+                roundedBox(0.22f, 0.14f, 0.78f, 0.90f, 0.07f)
+                roundedBox(0.38f, 0.08f, 0.62f, 0.22f, 0.05f)
+                line(p(0.35f, 0.44f), p(0.65f, 0.44f))
+                line(p(0.35f, 0.60f), p(0.65f, 0.60f))
+                line(p(0.35f, 0.76f), p(0.53f, 0.76f))
+            }
+            DeckIcon.DESKTOP -> {
+                // A monitor with a window on it, on its stand.
+                roundedBox(0.10f, 0.14f, 0.90f, 0.72f, 0.06f)
+                roundedBox(0.24f, 0.27f, 0.62f, 0.60f, 0.04f)
+                line(p(0.24f, 0.38f), p(0.62f, 0.38f))
+                line(p(0.5f, 0.72f), p(0.5f, 0.86f))
+                line(p(0.33f, 0.86f), p(0.67f, 0.86f))
+            }
+            DeckIcon.SEARCH -> {
+                drawCircle(color, radius = 0.30f * s, center = p(0.43f, 0.43f), style = stroke)
+                line(p(0.65f, 0.65f), p(0.88f, 0.88f))
             }
             DeckIcon.MUSIC -> {
                 drawOval(

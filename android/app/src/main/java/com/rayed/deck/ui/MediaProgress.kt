@@ -97,7 +97,17 @@ fun MediaProgress(
     var pendingSeek by remember(graceEpoch) { mutableStateOf<PendingSeek?>(null) }
     var seekSequence by remember { mutableLongStateOf(0L) }
     val identity = mediaIdentity(media.title, media.artist)
-    val reportInteracting by rememberUpdatedState(onInteracting)
+    // This bar's own finger, told to the panel on the change only: a
+    // duplicate Now playing card going away, or losing its seek, can
+    // never hand the pager back a drag this bar is still holding.
+    var interacting by remember { mutableStateOf(false) }
+    val reportShared by rememberUpdatedState(onInteracting)
+    val reportInteracting by rememberUpdatedState { value: Boolean ->
+        if (interacting != value) {
+            interacting = value
+            reportShared(value)
+        }
+    }
     val seek by rememberUpdatedState(onSeek)
     val durationMs by rememberUpdatedState(timeline.durationMs)
 

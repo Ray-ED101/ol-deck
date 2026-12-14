@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,10 +43,13 @@ import com.rayed.deck.util.PhoneBattery
 import com.rayed.deck.util.UsageLevel
 import com.rayed.deck.util.formatPhoneBattery
 import com.rayed.deck.util.phoneBatteryDescription
+import com.rayed.deck.util.usageGraphSegments
 
 // What never changes under any accent or theme (ui/DeckTheme.kt
-// carries the rest): warning and status colours, and the text greys.
-// Amber, red and green mean the same thing whatever was picked.
+// carries the rest, the chosen usage stress colours included): status
+// colours and the text greys. The amber and red below are the CI,
+// battery, error and destructive colours, which are not usage stress
+// and do not follow the stress choice.
 val DeckGreen = Color(0xFF30D158)
 val DeckPink = Color(0xFFFF375F)
 // The same system-colour family as the blue, green and pink above, so a
@@ -56,14 +60,15 @@ val TextMuted = Color(0xFF8E8E99)
 val TextSoft = Color(0xFFC7C7CF)
 
 /**
- * Warning colour for a level decided in util/PanelLogic.kt: amber from
- * 75%, red from 90%, and the card's own [normal] colour below that
- * (green memory, the accent for storage).
+ * Stress colour for a level decided in util/PanelLogic.kt: the chosen
+ * warning colour from 75%, the chosen critical colour from 90%, and
+ * the card's own [normal] colour below that (green memory, the accent
+ * for CPU and storage).
  */
-fun usageColor(level: UsageLevel, normal: Color): Color = when (level) {
+fun DeckTokens.usageColor(level: UsageLevel, normal: Color): Color = when (level) {
     UsageLevel.NORMAL -> normal
-    UsageLevel.HIGH -> DeckAmber
-    UsageLevel.CRITICAL -> DeckRed
+    UsageLevel.HIGH -> warning
+    UsageLevel.CRITICAL -> critical
 }
 
 /** "<name>. deck" with the accent dot; "ol" until the user gives a first name. */
@@ -110,6 +115,8 @@ fun CardLabel(text: String) {
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.4.sp,
         maxLines = 1,
+        // A renamed card can be longer than a small tile.
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -166,6 +173,13 @@ fun MeterBar(
  * Line + soft fill. [maxValue] fixes the scale (100 for CPU); null
  * auto-scales. [gridlines] draws faint quarter lines under a fixed
  * scale, so a CPU level can be read against 25/50/75 without labels.
+ *
+ * [usageStress] is for a percentage with an honest stress scale, which
+ * on this panel means CPU: only the pieces of history that were high
+ * or critical wear the chosen stress colours, split at the interpolated
+ * crossings (util/PanelLogic.kt), while the soft fill stays [color] so
+ * the graph reads as one graph. Network has no such scale and never
+ * asks for it.
  */
 @Composable
 fun Sparkline(
@@ -174,7 +188,9 @@ fun Sparkline(
     modifier: Modifier = Modifier,
     maxValue: Double? = null,
     gridlines: Boolean = false,
+    usageStress: Boolean = false,
 ) {
+    val tokens = LocalDeckTokens.current
     Canvas(modifier) {
         if (gridlines) {
             listOf(0.25f, 0.5f, 0.75f).forEach { fraction ->
@@ -215,7 +231,25 @@ fun Sparkline(
             close()
         }
         drawPath(fill, color.copy(alpha = 0.13f))
-        drawPath(line, color, style = Stroke(width = 2.5f))
+        if (usageStress) {
+            // Round caps, so pieces meeting at a crossing or a poll
+            // leave no gap in the line.
+            usageGraphSegments(values).forEach { segment ->
+                fun at(index: Double, percent: Double) = Offset(
+                    (index * stepX).toFloat(),
+                    size.height - (percent / top).coerceIn(0.0, 1.0).toFloat() * size.height,
+                )
+                drawLine(
+                    tokens.usageColor(segment.level, color),
+                    at(segment.fromIndex, segment.fromPercent),
+                    at(segment.toIndex, segment.toPercent),
+                    strokeWidth = 2.5f,
+                    cap = StrokeCap.Round,
+                )
+            }
+        } else {
+            drawPath(line, color, style = Stroke(width = 2.5f))
+        }
     }
 }
 

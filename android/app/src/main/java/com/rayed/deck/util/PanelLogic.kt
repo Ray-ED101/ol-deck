@@ -19,10 +19,10 @@ fun usedPercent(usedBytes: Long, totalBytes: Long): Double =
     }
 
 /**
- * Normal below 75%, high from 75% to 89%, critical from 90%. Memory and
+ * Normal below 75%, high from 75% to 89%, critical from 90%. CPU, memory and
  * storage share the thresholds, so amber and red mean the same thing
  * everywhere on the panel; only the normal colour differs (green memory,
- * blue storage, in ui/Components.kt).
+ * the accent for CPU and storage, in ui/Components.kt).
  *
  * The thresholds apply to the rounded percentage the panel actually
  * shows (the same rounding as [Format.percent]), so a card can never
@@ -34,6 +34,65 @@ fun usageLevel(percent: Double): UsageLevel =
         in 75..89 -> UsageLevel.HIGH
         else -> UsageLevel.NORMAL
     }
+
+/**
+ * Where the rounded percentage changes level: 74.5% reads "75" and
+ * 89.5% reads "90", so a graph coloured at exactly these crossings
+ * can never disagree with the number above it.
+ */
+private val USAGE_BOUNDARIES = listOf(74.5, 89.5)
+
+/** One straight piece of a usage graph, all of it at one [level]. */
+data class UsageGraphSegment(
+    /** Fractional sample indexes, so a crossing sits between polls. */
+    val fromIndex: Double,
+    val fromPercent: Double,
+    val toIndex: Double,
+    val toPercent: Double,
+    val level: UsageLevel,
+)
+
+/**
+ * A percentage history split where it crosses the stress boundaries,
+ * interpolated between polls, so only the part of the line that was
+ * actually high or critical wears those colours and the rest of the
+ * history never flips because the current poll is hot. Values clamp
+ * to 0-100 and a non-finite poll reads as 0, as the cards draw them.
+ * Fewer than two samples is no line at all.
+ */
+fun usageGraphSegments(values: List<Double>): List<UsageGraphSegment> {
+    if (values.size < 2) return emptyList()
+    val clean = values.map { if (it.isFinite()) it.coerceIn(0.0, 100.0) else 0.0 }
+    val segments = mutableListOf<UsageGraphSegment>()
+    for (index in 0 until clean.size - 1) {
+        val from = clean[index]
+        val to = clean[index + 1]
+        val cuts = mutableListOf(0.0, 1.0)
+        if (from != to) {
+            USAGE_BOUNDARIES.forEach { boundary ->
+                val at = (boundary - from) / (to - from)
+                if (at > 0.0 && at < 1.0) cuts += at
+            }
+        }
+        val sorted = cuts.sorted()
+        for (piece in 0 until sorted.size - 1) {
+            val start = sorted[piece]
+            val end = sorted[piece + 1]
+            if (end <= start) continue
+            fun at(fraction: Double) = from + (to - from) * fraction
+            segments += UsageGraphSegment(
+                fromIndex = index + start,
+                fromPercent = at(start),
+                toIndex = index + end,
+                toPercent = at(end),
+                // The middle decides: an endpoint exactly on a
+                // boundary belongs to neither side more than the other.
+                level = usageLevel(at((start + end) / 2.0)),
+            )
+        }
+    }
+    return segments
+}
 
 /**
  * Position <-> value math for the volume slider.
@@ -92,17 +151,20 @@ fun pageDots(currentPage: Int, pageCount: Int = PanelPage.entries.size): List<Bo
 enum class DeckOrientation { PORTRAIT, LANDSCAPE }
 
 /**
- * Typing and settings are portrait, the panel alone is landscape.
- * Settings open over a paired panel still turns portrait — the panel
- * stays composed underneath, so its page, connection and polling are
- * exactly where they were when settings close.
+ * Typing and settings are portrait; the panel and its layout editor
+ * are landscape. Settings open over a paired panel still turns
+ * portrait — the panel stays composed underneath, so its page,
+ * connection and polling are exactly where they were when settings
+ * close — and the editor, opened from settings, turns it back, because
+ * a layout is judged at the size it will live at.
  */
 fun deckOrientation(
     hasFirstName: Boolean,
     paired: Boolean,
     settingsOpen: Boolean,
+    editorOpen: Boolean = false,
 ): DeckOrientation =
-    if (hasFirstName && paired && !settingsOpen) {
+    if (hasFirstName && paired && (editorOpen || !settingsOpen)) {
         DeckOrientation.LANDSCAPE
     } else {
         DeckOrientation.PORTRAIT
