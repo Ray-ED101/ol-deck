@@ -11,12 +11,21 @@ threat model plainly; `SETUP.md` and `agent/README.md` have the details.
 - After pairing the phone holds a random token; the PC stores only its
   SHA-256 hash, so the file on disk cannot be replayed. Removing a device in
   the agent window revokes it immediately.
-- The phone can only trigger fixed action ids, set a volume level, seek, and
-  select a media session by an opaque id the agent just issued. There is no
-  endpoint that accepts a command, file path, app id, host to ping, or
-  arguments. Shutdown and restart are deliberately absent.
-- Request bodies are capped and validated at the boundary. Shortcuts are
-  resolved from the PC's own registry, install folders and package list.
+- The phone can only trigger fixed action ids, set a volume level, seek,
+  select a media session by an opaque id, open a program chosen at the PC,
+  and send a fixed Windows shortcut or a hotkey defined in the PC editor,
+  each by an opaque id the agent issued. There is no endpoint that accepts
+  a shell command, a hotkey definition, a file path, a host to ping, or
+  arguments; a PC app launch and a command run read no body at all, and
+  paths and hotkey definitions never leave the PC. Shutdown and restart are
+  deliberately absent.
+- Request bodies are capped and validated at the boundary; the synced
+  panel config alone may be 256 KiB, sized for the worst valid layout
+  and checked strictly whole. Placing any tile on any page, duplicates
+  included, adds no field, endpoint or capability: PC apps and commands
+  are still named only by opaque ids the agent issued, within the same
+  registry bounds. Shortcuts are resolved from the PC's own registry,
+  install folders and package list.
 
 ## What it does not protect
 

@@ -1,22 +1,29 @@
-# ol. deck v0.3.4 — setup
+# ol. deck — setup (v0.6.1, phone and agent)
 
-Two files: `ol-DeckAgent.exe` for the Windows PC and `ol-deck-v0.3.4.apk`
+Two files: `ol-DeckAgent.exe` for the Windows PC and `ol-deck-v0.6.1.apk`
 for the spare Android phone. Both devices must be on the same home network
 (the PC can be on Ethernet while the phone is on Wi-Fi).
 
-> **Upgrading:** v0.3.4 installs over v0.2 through v0.3.3 in place,
-> keeping your first name and pairing. It is signed with a different debug
-> key from the supplied v0.1 APK, though, so Android will not install it
-> over v0.1: uninstall the old phone app first, install v0.3.4, enter your
-> first name, and pair again. On the PC, quit the old agent first (v0.2.1:
-> **Stop agent** or close its window; v0.3 and later: **Quit agent**,
-> because closing the window only hides it to the tray), then replace
-> `ol-DeckAgent.exe`. The paired-device store survives, including older
-> entries. v0.3.4 updates both sides: replace the agent too, because
-> choosing between media sources needs the v0.3.4 agent. A v0.3.4 phone
-> still works with an older agent (the media switch simply never appears),
-> and an older phone ignores the new field; RAM process sorting needs the
-> v0.3.2 or later agent.
+> **Upgrading — update both sides together:** v0.6.1 installs over
+> v0.2 through v0.5.1 in place, keeping your first name and pairing.
+> It is signed with a different debug key from the supplied v0.1 APK,
+> though, so Android will not install it over v0.1: uninstall the old
+> phone app first, install v0.6.1, enter your first name, and pair
+> again. On the PC, quit the old agent first (v0.2.1: **Stop agent** or
+> close its window; v0.3 and later: **Quit agent**, because closing the
+> window only hides it to the tray), then replace `ol-DeckAgent.exe`.
+> The paired-device store survives, including older entries, and your
+> layout, defaults and migrated choices carry on unchanged. Do not
+> leave an old PC editor save pending before updating: an older agent
+> refuses a duplicate or cross-page layout whole and the phone keeps
+> it untouched, and an older phone leaves such a PC edit queued
+> without applying it - nothing is silently dropped or trimmed - but
+> a pending old PC save could supersede duplicates made on the phone.
+> v0.6.1 is a beta build, not a stable release. The WPF PC
+> interface arrived in the v0.6.0 agent draft and was seen rendering
+> on a real PC; v0.6.1 adds unrestricted tile placement, note bullets
+> and the one-line "Control" page button, and still awaits its own
+> real-device check.
 
 ## 1. Run the agent on the PC
 
@@ -45,12 +52,22 @@ phone returns to the pairing screen with a message and needs a fresh code
 to pair again. Entries from before v0.3 that have not connected since the
 update say so honestly, which is how you can spot and remove stale ones.
 
+If the shown connection is set to Public, the window warns about it and
+offers Windows network settings; the agent never changes the category
+itself. **Copy IP** and **Copy IP:port** sit by the address, and **Copy
+diagnostics** copies a bounded report with no codes, tokens, names,
+addresses or program locations. `ol-DeckAgent.exe --quit` stops the running
+copy cleanly from the PC command line.
+
+Your own programs and commands are set up in the PC editor (below), not
+this window: **Edit layout**, then the PC apps or Commands section.
+
 Windows may show a SmartScreen warning because this personal build is not
 code-signed. Only run the copy you received from this project.
 
 ## 2. Install the phone app
 
-1. Copy `ol-deck-v0.3.4.apk` to the spare phone and open it.
+1. Copy `ol-deck-v0.6.1.apk` to the spare phone and open it.
 2. Allow installing from that app if Android asks, then install.
 3. Open **ol. deck**. On first run it asks for your first name in portrait
    and then shows the panel as "<name>. deck". The name is stored only on
@@ -66,7 +83,8 @@ IP box, leave or change the separate port box (8767 is filled in), enter the
 network, now playing, shortcuts and volume. Swipe to switch pages — System
 first, Home in the middle (where the panel opens), Controls third — with
 dots at the bottom showing where you are. The volume slider
-applies while you drag it. Memory turns amber at 75% and red at 90%, top
+applies while you drag it. Memory, storage and the stressed pieces of the CPU graph turn amber at
+75% and red at 90% until you choose other stress colours in Settings, top
 processes are grouped by app and can sort by CPU or RAM in the card
 (per-app network usage needs admin rights on Windows, so it is not offered
 rather than faked; GPU sorting waits for a GPU monitor), the Mute control
@@ -90,18 +108,40 @@ does an open confirmation or settings.
 
 The gear in the header opens settings full-screen in portrait (Save,
 Cancel or Back returns to the panel on the same page): edit your first
-name, pick an accent colour, theme, card corners and text size, choose
+name, pick an accent colour, warning and critical stress colours
+(presets, RGB sliders or #RRGGBB), theme, card corners and text size, choose
 the start page and what the header shows, change idle dimming (off, 1, 5,
 10 or 15 minutes, and how dim), set the sustained-load alert level, pick
-a 12/24-hour clock with optional seconds and date, choose and order the 4 Home shortcuts and exactly 8 Controls
-tiles from the fixed catalogue (Chrome,
-Brave, Edge, VS Code, Files, Premiere, Photoshop, Notepad, Calculator, Task
-Manager, Settings, Mute, Lock PC, Sleep PC, Display Off), and optionally
+a 12/24-hour clock with optional seconds and date, and optionally
 enter one public GitHub repo as `owner/repo` to see its latest CI run in the
-Clock card. Settings live only on the phone and survive unpairing. The header
+Clock card. Tiles are not in Settings any more: **Edit layout** turns the
+phone landscape and opens the editor, where every page can be dragged,
+swapped, resized, emptied and refilled. Add tile always offers the full
+catalogue on every page: all 12 built-in cards (Clock, CPU, Memory,
+Network, Now playing, Shortcuts, Volume, CPU history, Memory (detailed),
+Storage, Network (large) and Top processes - the words in brackets only
+tell catalogue entries apart, placed titles stay plain), your own action
+tile (label and icon), a stat tile (CPU, memory, network, ping, phone
+battery, uptime or a chosen drive), a note, and the PC apps and commands
+set up in the PC editor. Any of the 17 kinds can go on System, Home or
+Controls any number of times grid space allows - the 48x24 grid and 8x8
+minimum tile hold at most 18 tiles a page in practice - and adding never
+removes a catalogue entry. Duplicates are independent, so two Shortcuts
+cards can hold different actions (four distinct actions in each) and two
+volume cards drag separately. A note is up to 140 characters, stored
+exactly as typed; start a line with "- " and it shows as a bullet, while
+other lines stay as written. A long note in a small tile clips at the
+card edge, so give it a bigger tile if it matters. The page starts full, so growing a tile
+means shrinking or removing a neighbour first; nothing is pushed around in
+secret, and swapped cards keep their own shape. Select an action, PC
+app or command tile and use Logo to pick your own image. Undo, reset a page or every page, Done saves and Cancel drops the
+draft. A Shortcuts card's four are chosen on that card in the editor. Settings survive unpairing; while paired, the name, layout and settings also sync to the PC editor. The header
 also shows the phone's battery, the Network card shows ping, tapping the
 speaker icon mutes, and a small banner appears if CPU or memory stays at the chosen
-level (90% by default) or more for 30 seconds (tap it away; it returns only after the load clears).
+level (90% by default) or more for 30 seconds: the phone's default
+notification sound plays once, the banner dismisses itself in 10 seconds
+(or tap Dismiss), and it returns only after the load clears and stays hot
+again. Silent or vibrate mode stays quiet.
 
 Sleep PC and Display Off ask for confirmation, like Lock PC. During sleep
 the phone shows disconnected and reconnects by itself when the PC wakes;
@@ -118,8 +158,8 @@ The deck uses plain HTTP on your home LAN for reliability. Traffic, including
 the pairing code and token, is not encrypted, so someone already on your
 Wi-Fi could in principle observe it. Use it only on your own home network,
 never port-forward port 8767, and never pair on untrusted Wi-Fi. The phone
-can only trigger the agent's fixed actions; it can never send commands or
-file paths. Media artwork is served only to a paired phone over the same
+can only trigger the agent's fixed actions or an opaque id for a program
+chosen at the PC; it can never send commands, file paths or arguments. Media artwork is served only to a paired phone over the same
 LAN connection. Remove a phone in the agent window or unpair from the phone
 to revoke its token, or delete
 `%LOCALAPPDATA%\RayedDeck\paired-devices.json` on the PC to unpair
@@ -176,7 +216,14 @@ the field blank and the phone never contacts GitHub.
   Windows media session and is empty when nothing is playing; volume needs
   an output device. The media keys can still work.
 - **Network numbers look doubled:** rates sum every active adapter, so a
-  VPN tunnel can count the same traffic twice.
+  VPN tunnel can count the same traffic twice. That fix was not attempted
+  in v0.4; it needs a real PC with a VPN to verify.
+- **No room in the editor:** pages start completely tiled. Shrink or remove
+  a neighbour first, then add or grow. A red ghost is a swap or size a limit
+  refuses; the tile snaps back.
+- **A PC app tile is dimmed:** it was removed at the PC, the agent is too
+  old, or the PC could not be asked. A moved or uninstalled program is
+  refused when tapped; remove and re-add it in the PC editor.
 - **Ping shows a dash:** 1.1.1.1 did not answer ICMP, which some routers or
   ISPs block even when the internet works.
 - **No progress bar or no seek:** the playing app does not report a timeline
@@ -188,3 +235,41 @@ the field blank and the phone never contacts GitHub.
 - **Stop it:** click **Quit agent** or tray **Quit**; closing the window only
   hides it to the tray. The panel will show PC disconnected and reconnect
   by itself next time the agent runs, provided the phone is still paired.
+
+## Editing the phone from the PC
+
+Update both sides, then let the phone connect once: it syncs its name,
+layout and settings to the agent, which is what the editor opens. In the
+agent window, **Edit layout** shows pages and a tile library, the phone in
+the middle and an inspector. Drag tiles to move or swap (cards keep their
+own shape; a swap that cannot fit says so), drag the corner dot to resize,
+edit any title, subtitle, note or label, pick a custom accent or stress
+colours, and change the panel settings. **Save to phone** applies within
+about two seconds while the phone is connected; while it is away the edit
+is queued and labelled, and applies when it returns. If the phone changed
+while the editor was open, Save asks whether to reload the latest or
+overwrite with your draft. Live numbers, the song and process names cannot
+be typed over. Phone-picked logos stay on the phone (the PC preview shows
+a placeholder); pick new logos on the phone.
+
+The library has six sections: Cards, Actions, Stats, PC apps, Commands
+and Notes, and always offers the full catalogue on every page,
+duplicates included, exactly as the phone editor does. The PAGE
+selector's third button says "Control" so it fits on one line; the page
+is still called Controls everywhere else. Note lines starting "- "
+preview as bullets here too, bounded to the preview card. **PC apps** is where programs are added now: **Add PC app…**,
+pick an `.exe`, check its label. Up to 24, no arguments, scripts or
+shortcuts; Rename keeps tiles working, a confirmed Remove stops them,
+and tiles show the program's real logo where Windows has one. A program
+that needs administrator rights, a Store app, or a game that insists on
+its launcher may refuse honestly.
+
+**Commands** offers fixed Windows shortcuts - region and full screenshot,
+Game Bar, start/stop recording, recording microphone, Game Bar
+screenshot, Task View, show desktop, emoji panel, clipboard history,
+search and settings - plus your own hotkeys: modifiers and one key,
+defined only here on the PC, up to 24. There is no shell, path, argument,
+typing or macro anywhere; the phone sends only an opaque id. Game Bar
+must be enabled in Windows and recording needs a recordable game or app
+window, so a tile honestly says the shortcut was sent, not that recording
+started.
