@@ -11,4 +11,16 @@ android/local.properties
 **/bin/
 **/obj/
 agent/publish/
+agent/TestResults/
 *.exe
+
+# Signing material and secrets: never commit these
+*.keystore
+*.jks
+*.pfx
+*.p12
+.env
+.env.*
+
+# Local release archives
+*.zip
