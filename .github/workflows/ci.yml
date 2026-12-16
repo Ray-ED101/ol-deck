@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,21 +28,60 @@ jobs:
         run: gradle testDebugUnitTest lintDebug assembleRelease --console=plain
 
   agent:
-    name: Windows agent core tests
-    runs-on: ubuntu-latest
+    name: Windows agent (WinUI 3)
+    # WinUI tooling (the XAML compiler, mt.exe, MakePri) is Windows-only,
+    # so the agent is formatted, tested and published on Windows.
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: 10.0.x
+      # WinUI publishing goes through MSBuild, per Microsoft's own
+      # unpackaged-app CI guidance; dotnet alone is not that route.
+      - uses: microsoft/setup-msbuild@v3
+
+      # Locked mode in both restores, never one of them: the agent
+      # carries packages.lock.json files (RestorePackagesWithLockFile
+      # in agent/Directory.Build.props), and a restore that may quietly
+      # rewrite one beside a restore that may not is how a lockfile
+      # stops meaning anything. A lockfile that no longer matches
+      # fails here by name and is regenerated on purpose.
+      - name: Restore
+        working-directory: agent
+        run: |
+          msbuild src\RayedDeck.Agent\RayedDeck.Agent.csproj /t:Restore /p:Configuration=Release /p:Platform=x64 /p:RestoreLockedMode=true
+          dotnet restore tests\RayedDeck.Tests\RayedDeck.Tests.csproj --locked-mode
+
       - name: Format check
         working-directory: agent
-        run: dotnet format RayedDeck.slnx --verify-no-changes --verbosity minimal
-      - name: Core tests (platform-free)
+        run: dotnet format RayedDeck.slnx --verify-no-changes --no-restore
+
+      - name: Test
         working-directory: agent
-        run: dotnet test tests/RayedDeck.Tests -c Release
-      - name: Cross-compile the Windows agent
+        run: dotnet test tests\RayedDeck.Tests\RayedDeck.Tests.csproj --configuration Release --no-restore
+
+      - name: Publish normal (asInvoker, self-contained folder)
         working-directory: agent
-        run: >
-          dotnet publish src/RayedDeck.Agent -c Release -r win-x64
-          --self-contained true -p:PublishSingleFile=true -o publish
+        run: msbuild src\RayedDeck.Agent\RayedDeck.Agent.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:PublishDir=${{ github.workspace }}\artifacts\normal\
+
+      # Clean between flavors: the admin publish renames the assembly
+      # and swaps the manifest, and must not reuse normal outputs.
+      - name: Clean
+        working-directory: agent
+        run: msbuild src\RayedDeck.Agent\RayedDeck.Agent.csproj /t:Clean /p:Configuration=Release /p:Platform=x64
+
+      - name: Publish admin (requireAdministrator, self-contained folder)
+        working-directory: agent
+        run: msbuild src\RayedDeck.Agent\RayedDeck.Agent.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:AgentFlavor=Admin /p:PublishDir=${{ github.workspace }}\artifacts\admin\
+
+      # The zip explains itself: README.txt at the root says which
+      # folder is which and which exe to run.
+      - name: Add zip README
+        run: Copy-Item packaging\agent-zip-README.txt artifacts\README.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ol-deck-agent-x64
+          path: artifacts/
+          if-no-files-found: error
