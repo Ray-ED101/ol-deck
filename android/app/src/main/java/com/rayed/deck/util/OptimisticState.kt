@@ -1,5 +1,7 @@
 package com.rayed.deck.util
 
+import com.rayed.deck.model.AppAudioState
+import com.rayed.deck.model.DisplayState
 import kotlin.math.abs
 
 /**
@@ -161,3 +163,270 @@ fun reconciledPendingSeek(
 /** A refused seek reverts its own drag only, never a newer one. */
 fun pendingSeekAfterFailure(pending: PendingSeek?, sequence: Long): PendingSeek? =
     if (pending?.sequence == sequence) null else pending
+
+/**
+ * What one app audio session's finger asked for and the PC has not
+ * reported yet, a level and a mute held apart: a drag must never
+ * keep a stale mute alive, or a mute tap a stale level. The panel
+ * owns one map of these by opaque session id, which is what makes
+ * duplicate mixer cards one mixer — every card shows the same
+ * pending level in the same frame, and no card has a private copy
+ * a poll could snap back on its own.
+ */
+data class PendingAppAudio(
+    val level: PendingVolume? = null,
+    val muted: PendingToggle? = null,
+)
+
+/** A level the finger chose, recorded before anything is sent. */
+fun pendingAppAudioWithLevel(
+    pending: Map<String, PendingAppAudio>,
+    sessionId: String,
+    level: Int,
+    nowMs: Long,
+): Map<String, PendingAppAudio> = pending +
+    (sessionId to (pending[sessionId] ?: PendingAppAudio()).copy(
+        level = PendingVolume(level.coerceIn(0, 100), nowMs),
+    ))
+
+/** One mute tap: always the opposite of what the user was looking at. */
+fun pendingAppAudioWithMuteTap(
+    pending: Map<String, PendingAppAudio>,
+    sessionId: String,
+    displayedMuted: Boolean,
+    nowMs: Long,
+    sequence: Long,
+): Map<String, PendingAppAudio> = pending +
+    (sessionId to (pending[sessionId] ?: PendingAppAudio()).copy(
+        muted = pendingToggleAfterTap(displayedMuted, nowMs, sessionId, sequence),
+    ))
+
+/**
+ * The pending app audio after a report. A session the PC no longer
+ * lists takes its pending change with it — a slider for an app that
+ * ended is never kept alive here — and an absent or unavailable
+ * mixer clears the map whole. What remains follows the master
+ * volume's rules session by session: a level under a finger always
+ * stands, then stands until the PC reports it or the grace runs
+ * out; a mute stands until the PC reports it or its grace does.
+ */
+fun reconciledPendingAppAudio(
+    pending: Map<String, PendingAppAudio>,
+    audio: AppAudioState?,
+    nowMs: Long,
+    interactingIds: Set<String>,
+): Map<String, PendingAppAudio> {
+    if (audio == null || !audio.available) return emptyMap()
+    val sessions = audio.sessions.associateBy { it.id }
+    return pending.mapNotNull { (id, change) ->
+        val session = sessions[id] ?: return@mapNotNull null
+        val kept = PendingAppAudio(
+            level = reconciledPendingVolume(
+                change.level,
+                session.level,
+                nowMs,
+                interacting = id in interactingIds,
+            ),
+            muted = reconciledPendingToggle(change.muted, session.muted, nowMs, id),
+        )
+        if (kept.level == null && kept.muted == null) null else id to kept
+    }.toMap()
+}
+
+/**
+ * The pending app audio with every grace that has run out dropped,
+ * for the panel's timer when no poll has landed to do it. A level
+ * still under a finger is never expired, however long it is held.
+ */
+fun expiredPendingAppAudio(
+    pending: Map<String, PendingAppAudio>,
+    nowMs: Long,
+    interactingIds: Set<String>,
+): Map<String, PendingAppAudio> = pending.mapNotNull { (id, change) ->
+    val kept = PendingAppAudio(
+        level = change.level?.takeIf {
+            id in interactingIds || nowMs - it.atMs < OPTIMISTIC_VOLUME_TIMEOUT_MS
+        },
+        muted = change.muted?.takeIf {
+            nowMs - it.tappedAtMs < OPTIMISTIC_TOGGLE_TIMEOUT_MS
+        },
+    )
+    if (kept.level == null && kept.muted == null) null else id to kept
+}.toMap()
+
+/** A refused mute reverts its own tap only, never a newer one or a drag. */
+fun pendingAppAudioAfterMuteFailure(
+    pending: Map<String, PendingAppAudio>,
+    sessionId: String,
+    sequence: Long,
+): Map<String, PendingAppAudio> {
+    val change = pending[sessionId] ?: return pending
+    val kept = change.copy(muted = pendingToggleAfterFailure(change.muted, sequence))
+    return if (kept.level == null && kept.muted == null) {
+        pending - sessionId
+    } else {
+        pending + (sessionId to kept)
+    }
+}
+
+/**
+ * One mixer report as every card should show it: a change still
+ * inside its grace outvotes the stale field it changed, session by
+ * session, and nothing else — a name, an active mark, the device —
+ * is touched.
+ */
+fun shownAppAudio(
+    audio: AppAudioState?,
+    pending: Map<String, PendingAppAudio>,
+): AppAudioState? {
+    if (audio == null || pending.isEmpty()) return audio
+    return audio.copy(
+        sessions = audio.sessions.map { session ->
+            val change = pending[session.id] ?: return@map session
+            session.copy(
+                level = change.level?.level ?: session.level,
+                muted = change.muted?.value ?: session.muted,
+            )
+        },
+    )
+}
+
+/**
+ * A toggle state the PC itself read back in its answer — an app now
+ * running or closed, a control now on or off — held only until a
+ * state report agrees with it or a short grace runs out. This is not
+ * an optimistic guess: nothing here is recorded before the PC
+ * answers. It exists so a poll that was already in flight when the
+ * tap landed cannot snap a tile back to what it was for a second;
+ * the report after that, which the panel asks for at once, is the
+ * truth either way, and the grace ends it even if no report lands.
+ */
+data class ConfirmedToggle(val value: Boolean, val atMs: Long)
+
+/**
+ * The readbacks after a report. One whose id the report no longer
+ * carries, one the report now agrees with, and one past its grace
+ * are all done; a report that still says the old value, or cannot
+ * read the state at all (null), leaves a fresh readback standing.
+ */
+fun reconciledConfirmedToggles(
+    readbacks: Map<String, ConfirmedToggle>,
+    reported: Map<String, Boolean?>,
+    nowMs: Long,
+    timeoutMs: Long = OPTIMISTIC_TOGGLE_TIMEOUT_MS,
+): Map<String, ConfirmedToggle> = readbacks.filter { (id, readback) ->
+    id in reported &&
+        reported[id] != readback.value &&
+        nowMs - readback.atMs < timeoutMs
+}
+
+/** The readbacks whose grace has run out dropped, for the panel's timer. */
+fun expiredConfirmedToggles(
+    readbacks: Map<String, ConfirmedToggle>,
+    nowMs: Long,
+    timeoutMs: Long = OPTIMISTIC_TOGGLE_TIMEOUT_MS,
+): Map<String, ConfirmedToggle> = readbacks.filter { (_, readback) ->
+    nowMs - readback.atMs < timeoutMs
+}
+
+/**
+ * Display brightness on the master volume's terms (v0.7.7), one map
+ * by opaque display id for the whole panel: duplicate tiles for one
+ * display are one slider, a tile for another display is untouched,
+ * and the display selector can never carry one screen's level onto
+ * another. A level is a [PendingVolume] in shape — a chosen percent
+ * and when — so it reconciles by exactly the volume rules.
+ */
+
+/** A brightness level the finger chose, recorded before anything is sent. */
+fun pendingBrightnessWithLevel(
+    pending: Map<String, PendingVolume>,
+    displayId: String,
+    level: Int,
+    nowMs: Long,
+): Map<String, PendingVolume> = pending +
+    (displayId to PendingVolume(level.coerceIn(0, 100), nowMs))
+
+/**
+ * The pending brightness after a report. A display the PC no longer
+ * lists, or one whose brightness it can no longer read, takes its
+ * pending level with it; what remains follows the volume rules
+ * display by display — a level under a finger always stands, then
+ * stands until the PC reports it or the grace runs out, so a change
+ * made on the PC or the monitor shows as soon as the grace is over
+ * and at once when no drag is in the way.
+ */
+fun reconciledPendingBrightness(
+    pending: Map<String, PendingVolume>,
+    displays: List<DisplayState>?,
+    nowMs: Long,
+    interactingIds: Set<String>,
+): Map<String, PendingVolume> {
+    if (displays == null) return emptyMap()
+    val reported = displays.associateBy { it.id }
+    return pending.mapNotNull { (id, level) ->
+        val brightness = reported[id]?.brightness ?: return@mapNotNull null
+        reconciledPendingVolume(
+            level,
+            brightness,
+            nowMs,
+            interacting = id in interactingIds,
+        )?.let { id to it }
+    }.toMap()
+}
+
+/** The pending brightness with every grace run out dropped, fingers aside. */
+fun expiredPendingBrightness(
+    pending: Map<String, PendingVolume>,
+    nowMs: Long,
+    interactingIds: Set<String>,
+): Map<String, PendingVolume> = pending.filter { (id, level) ->
+    id in interactingIds || nowMs - level.atMs < OPTIMISTIC_VOLUME_TIMEOUT_MS
+}
+
+/**
+ * The PC's readback for a sent brightness level. It wins — a monitor
+ * with coarse steps may land beside what was asked — but only over
+ * the level that was sent: a finger that has already moved on keeps
+ * its newer level, whose own send is queued behind this one.
+ */
+fun pendingBrightnessAfterReadback(
+    pending: Map<String, PendingVolume>,
+    displayId: String,
+    sentLevel: Int,
+    readbackLevel: Int,
+    nowMs: Long,
+): Map<String, PendingVolume> =
+    if (pending[displayId]?.level == sentLevel) {
+        pending + (displayId to PendingVolume(readbackLevel.coerceIn(0, 100), nowMs))
+    } else {
+        pending
+    }
+
+/**
+ * A refused brightness send reverts its own level only, never a newer
+ * one the finger has chosen since; the tile then shows the PC's last
+ * report again rather than a level nothing took.
+ */
+fun pendingBrightnessAfterFailure(
+    pending: Map<String, PendingVolume>,
+    displayId: String,
+    sentLevel: Int,
+): Map<String, PendingVolume> =
+    if (pending[displayId]?.level == sentLevel) pending - displayId else pending
+
+/**
+ * One display report as every brightness tile should show it: a level
+ * still inside its grace outvotes the stale brightness it changed,
+ * display by display, and nothing else is touched.
+ */
+fun shownDisplays(
+    displays: List<DisplayState>?,
+    pending: Map<String, PendingVolume>,
+): List<DisplayState>? {
+    if (displays == null || pending.isEmpty()) return displays
+    return displays.map { display ->
+        val level = pending[display.id] ?: return@map display
+        if (display.brightness == null) display else display.copy(brightness = level.level)
+    }
+}

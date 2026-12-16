@@ -111,8 +111,11 @@ fun MediaProgress(
     val seek by rememberUpdatedState(onSeek)
     val durationMs by rememberUpdatedState(timeline.durationMs)
 
-    LaunchedEffect(Unit) {
-        while (true) {
+    // Only a playing track moves between polls; a paused bar
+    // recomposes on the poll itself, not four times a second.
+    LaunchedEffect(media.isPlaying) {
+        nowMs = SystemClock.uptimeMillis()
+        while (media.isPlaying) {
             delay(250)
             nowMs = SystemClock.uptimeMillis()
         }
@@ -173,7 +176,7 @@ fun MediaProgress(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             formatMediaTime(positionMs),
-            color = TextSoft,
+            color = tokens.textSoft,
             fontSize = 10.sp,
             maxLines = 1,
         )
@@ -267,13 +270,13 @@ fun MediaProgress(
                     thumbRadius,
                 )
                 drawRoundRect(
-                    Color(0x26FFFFFF),
+                    tokens.text.copy(alpha = 0.15f),
                     topLeft = Offset(0f, centreY - trackHeight / 2f),
                     size = Size(size.width, trackHeight),
                     cornerRadius = CornerRadius(trackHeight / 2f),
                 )
                 drawRoundRect(
-                    if (seekable) tokens.accent else TextSoft,
+                    if (seekable) tokens.accent else tokens.textSoft,
                     topLeft = Offset(0f, centreY - trackHeight / 2f),
                     size = Size(thumbX, trackHeight),
                     cornerRadius = CornerRadius(trackHeight / 2f),
@@ -284,13 +287,13 @@ fun MediaProgress(
                         radius = thumbRadius,
                         center = Offset(thumbX, centreY + 1.dp.toPx()),
                     )
-                    drawCircle(Color.White, radius = thumbRadius, center = Offset(thumbX, centreY))
+                    drawCircle(tokens.text, radius = thumbRadius, center = Offset(thumbX, centreY))
                 }
             }
         }
         Text(
             formatMediaTime(timeline.durationMs),
-            color = TextMuted,
+            color = tokens.textMuted,
             fontSize = 10.sp,
             maxLines = 1,
         )

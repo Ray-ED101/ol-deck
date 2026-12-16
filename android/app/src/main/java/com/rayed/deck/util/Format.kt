@@ -3,6 +3,21 @@ package com.rayed.deck.util
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * The unit every network rate on the phone is shown in: Mb/s, the
+ * unit home connections are sold in and the shipped default, or MB/s
+ * for a download's own figure. A local phone preference only — it is
+ * never part of the synced panel config, so no agent has to know it.
+ */
+enum class NetworkRateUnit(val label: String) {
+    MEGABITS("Mb/s"),
+    MEGABYTES("MB/s"),
+}
+
+/** A stored unit made safe; absent or unrecognised keeps the shipped Mb/s. */
+fun networkRateUnitFromStored(stored: String?): NetworkRateUnit =
+    NetworkRateUnit.entries.firstOrNull { it.name == stored } ?: NetworkRateUnit.MEGABITS
+
 /** Pure display formatting, kept out of the UI so it can be unit tested. */
 object Format {
 
@@ -30,18 +45,33 @@ object Format {
     }
 
     /** Network rate as Mb/s, the unit home connections are sold in. */
-    fun megabitsPerSecond(bytesPerSecond: Double): String {
-        val mbps = (bytesPerSecond.coerceAtLeast(0.0) * 8.0) / 1_000_000.0
+    fun megabitsPerSecond(bytesPerSecond: Double): String =
+        networkRate(bytesPerSecond, NetworkRateUnit.MEGABITS)
+
+    /**
+     * One network rate in the chosen unit, without the label: Mb/s is
+     * bytes x 8 / 1,000,000 and MB/s is bytes / 1,000,000 (decimal
+     * megabytes, never MiB), with the same decimals either way.
+     */
+    fun networkRate(bytesPerSecond: Double, unit: NetworkRateUnit): String {
+        val bytes = bytesPerSecond.coerceAtLeast(0.0)
+        val rate = when (unit) {
+            NetworkRateUnit.MEGABITS -> (bytes * 8.0) / 1_000_000.0
+            NetworkRateUnit.MEGABYTES -> bytes / 1_000_000.0
+        }
         return when {
-            mbps >= 100.0 -> String.format(Locale.US, "%.0f", mbps)
-            mbps >= 10.0 -> String.format(Locale.US, "%.1f", mbps)
-            else -> String.format(Locale.US, "%.2f", mbps)
+            rate >= 100.0 -> String.format(Locale.US, "%.0f", rate)
+            rate >= 10.0 -> String.format(Locale.US, "%.1f", rate)
+            else -> String.format(Locale.US, "%.2f", rate)
         }
     }
 
     /** "Ping 12 ms", or "Ping —" when the PC reports no ping. */
     fun ping(pingMs: Int?): String =
         if (pingMs == null) "Ping \u2014" else "Ping ${pingMs.coerceAtLeast(0)} ms"
+
+    /** "62°C"; only ever called with a temperature the PC reported. */
+    fun temperature(celsius: Double): String = "${celsius.roundToInt()}°C"
 
     fun uptime(seconds: Long): String {
         val safe = seconds.coerceAtLeast(0L)

@@ -9,6 +9,9 @@ import com.rayed.deck.net.normalizeAddress
 import com.rayed.deck.net.parseHostPort
 import com.rayed.deck.net.prefillAddress
 import com.rayed.deck.util.Format
+import com.rayed.deck.util.NetworkRateUnit
+import com.rayed.deck.util.formatProcessNetwork
+import com.rayed.deck.util.networkRateUnitFromStored
 import com.rayed.deck.util.isValidFirstName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,6 +83,33 @@ class FormatTests {
         assertEquals("0.80", Format.megabitsPerSecond(100_000.0))
         assertEquals("800", Format.megabitsPerSecond(100_000_000.0))
         assertEquals("0.00", Format.megabitsPerSecond(-5.0))
+    }
+
+    @Test
+    fun `network rate unit defaults to megabits and converts decimal megabytes`() {
+        // Existing installs have nothing stored and keep Mb/s.
+        assertEquals(NetworkRateUnit.MEGABITS, networkRateUnitFromStored(null))
+        assertEquals(NetworkRateUnit.MEGABITS, networkRateUnitFromStored("nope"))
+        // The stored name is the whole persistence, both ways.
+        NetworkRateUnit.entries.forEach {
+            assertEquals(it, networkRateUnitFromStored(it.name))
+        }
+        assertEquals("Mb/s", NetworkRateUnit.MEGABITS.label)
+        assertEquals("MB/s", NetworkRateUnit.MEGABYTES.label)
+        // 6,000,000 B/s: 48.0 Mb/s, 6.00 MB/s (decimal, never MiB).
+        assertEquals("48.0", Format.networkRate(6_000_000.0, NetworkRateUnit.MEGABITS))
+        assertEquals("6.00", Format.networkRate(6_000_000.0, NetworkRateUnit.MEGABYTES))
+        assertEquals("100", Format.networkRate(100_000_000.0, NetworkRateUnit.MEGABYTES))
+        assertEquals("0.00", Format.networkRate(-5.0, NetworkRateUnit.MEGABYTES))
+        // Per-app rates follow the same choice, label included.
+        assertEquals(
+            "↓6.00 ↑0.25 MB/s",
+            formatProcessNetwork(6_000_000.0, 250_000.0, NetworkRateUnit.MEGABYTES),
+        )
+        assertEquals(
+            "↓48.0 ↑2.00 Mb/s",
+            formatProcessNetwork(6_000_000.0, 250_000.0, NetworkRateUnit.MEGABITS),
+        )
     }
 
     @Test

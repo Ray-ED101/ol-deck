@@ -141,7 +141,7 @@ fun PairingScreen(
             )
         }
         Spacer(Modifier.height(20.dp))
-        DeckCard(Modifier.fillMaxWidth()) {
+        DeckCard(Modifier.fillMaxWidth(), bordered = true) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
                     CardLabel("PC IP address")
@@ -208,7 +208,7 @@ fun PrimaryButton(title: String, busy: Boolean, enabled: Boolean, onClick: () ->
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().height(48.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = tokens.accent,
             contentColor = tokens.onAccent,
@@ -254,7 +254,7 @@ fun DeckField(
             keyboardType = keyboardType,
             capitalization = capitalization,
         ),
-        shape = RoundedCornerShape(13.dp),
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = Color.White,
@@ -281,7 +281,7 @@ fun CenteredMessage(
 ) {
     val tokens = LocalDeckTokens.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DeckCard(Modifier.width(420.dp)) {
+        DeckCard(Modifier.width(420.dp), bordered = true) {
             Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(body, color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp)

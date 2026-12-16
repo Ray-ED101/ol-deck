@@ -56,7 +56,7 @@ fun NameScreen(onNamed: (String) -> Unit) {
             lineHeight = 20.sp,
         )
         Spacer(Modifier.height(20.dp))
-        DeckCard(Modifier.fillMaxWidth()) {
+        DeckCard(Modifier.fillMaxWidth(), bordered = true) {
             CardLabel("First name")
             Spacer(Modifier.height(6.dp))
             DeckField(

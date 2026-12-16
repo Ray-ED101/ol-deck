@@ -39,6 +39,8 @@ data class PanelSettings(
     val textSize: PanelTextSize = PanelTextSize.DEFAULT,
     /** The page the panel opens on; applied at launch, never mid-swipe. */
     val startPage: PanelPage = PanelPage.HOME,
+    /** An extra page to open on, or null for [startPage] (v0.7.5). */
+    val startPageId: String? = null,
     val showHeaderBattery: Boolean = true,
     val showHeaderPcName: Boolean = true,
     val showHeaderConnection: Boolean = true,
@@ -50,6 +52,8 @@ data class PanelSettings(
     /** Usage stress colours, opaque ARGB (util/Customization.kt). */
     val warningColour: Long = DEFAULT_WARNING_ARGB,
     val criticalColour: Long = DEFAULT_CRITICAL_ARGB,
+    /** Pages wrap at the ends; absent in an old synced document = on. */
+    val pageCycleEnabled: Boolean = true,
 ) {
     /** The idle timeout for the dimmer, or null when dimming is off. */
     val idleTimeoutMs: Long?
@@ -80,6 +84,7 @@ fun sanitizePanelSettings(stored: PanelSettings): PanelSettings = stored.copy(
     customAccent = stored.customAccent?.takeIf { it in 0xFF000000L..0xFFFFFFFFL },
     warningColour = safeStressColour(stored.warningColour, DEFAULT_WARNING_ARGB),
     criticalColour = safeStressColour(stored.criticalColour, DEFAULT_CRITICAL_ARGB),
+    startPageId = stored.startPageId?.takeIf(::isExtraPageId),
 )
 
 /** "Off", "1 min", "5 min" and so on, for the settings chips. */

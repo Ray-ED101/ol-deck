@@ -218,18 +218,17 @@ class PanelLayoutTests {
 
     @Test
     fun `cross-row swaps a full page cannot hold are refused, never pushed`() {
-        // No placement of either card at its own size, and no band:
-        // the honest answer is a snap-back, not a cascade.
+        // No placement of either card at its own size, no band and no
+        // cluster that fits: the honest answer is a snap-back, not a
+        // cascade. CPU history onto the two cards under it used to be
+        // one of these; since v0.7.7 it is a real cluster swap, tested
+        // in ClusterSwapTileSizeTests.
         assertTrue(
             moveTile(defaults.home, "home.clock", GridRect(0, 11, 14, 13))
                 is MoveResult.Invalid,
         )
         assertTrue(
             moveTile(defaults.home, "home.cpu", GridRect(25, 11, 11, 13))
-                is MoveResult.Invalid,
-        )
-        assertTrue(
-            moveTile(defaults.system, "system.cpu-history", GridRect(0, 11, 32, 13))
                 is MoveResult.Invalid,
         )
         assertTrue(

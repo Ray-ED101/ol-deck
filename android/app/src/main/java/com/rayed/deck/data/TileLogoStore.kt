@@ -6,9 +6,11 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.graphics.scale
 import com.rayed.deck.net.MAX_LOGO_DIMENSION
+import com.rayed.deck.net.MAX_TILE_ICON_BYTES
 import com.rayed.deck.net.artworkSampleSize
 import com.rayed.deck.net.isPng
 import com.rayed.deck.util.isTileLogoId
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -79,6 +81,56 @@ class TileLogoStore(context: Context) {
             return null
         }
         return decodeLogoPng(bytes)
+    }
+
+    /**
+     * One stored logo as PNG bytes inside the shared sync cap, or null.
+     * A picked photograph can compress past the cap at logo size, so it
+     * is re-encoded smaller rather than never reaching the PC editor;
+     * the phone's own file is untouched.
+     */
+    fun bytesForSync(id: String): ByteArray? {
+        val bitmap = load(id) ?: return null
+        var side = minOf(bitmap.width, bitmap.height)
+        while (side >= 48) {
+            val shown = if (side == bitmap.width && side == bitmap.height) {
+                bitmap
+            } else {
+                bitmap.scale(side, side)
+            }
+            val out = ByteArrayOutputStream()
+            if (shown.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                val bytes = out.toByteArray()
+                if (bytes.size <= MAX_TILE_ICON_BYTES) return bytes
+            }
+            side = side * 3 / 4
+        }
+        return null
+    }
+
+    /**
+     * One logo the PC held for this phone, kept under the id the layout
+     * already stores, or null when the bytes are not a logo this phone
+     * will read. The same decoder and bounds as every other logo, and
+     * the file name is derived from the validated id alone.
+     */
+    fun storeSynced(id: String, bytes: ByteArray): Bitmap? {
+        if (!isTileLogoId(id) || bytes.size > MAX_TILE_ICON_BYTES) return null
+        val bitmap = decodeLogoPng(bytes) ?: return null
+        if (!directory.mkdirs() && !directory.isDirectory) return null
+        val temporary = File(directory, "$id.tmp")
+        val written = try {
+            temporary.outputStream().use {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        } catch (_: IOException) {
+            false
+        }
+        if (!written || !temporary.renameTo(File(directory, "$id.png"))) {
+            temporary.delete()
+            return null
+        }
+        return bitmap
     }
 
     /** Stored logos no saved tile names any more, and nothing else. */

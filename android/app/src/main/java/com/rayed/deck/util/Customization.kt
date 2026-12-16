@@ -159,3 +159,63 @@ fun readableOnColour(argb: Long): Long {
         0xFF000000L
     }
 }
+
+/** WCAG relative luminance of an opaque ARGB colour, 0..1. */
+fun colourLuminance(argb: Long): Double {
+    fun linear(channel: Int): Double {
+        val value = channel / 255.0
+        return if (value <= 0.04045) {
+            value / 12.92
+        } else {
+            Math.pow((value + 0.055) / 1.055, 2.4)
+        }
+    }
+    return 0.2126 * linear(colourChannel(argb, 16)) +
+        0.7152 * linear(colourChannel(argb, 8)) +
+        0.0722 * linear(colourChannel(argb, 0))
+}
+
+/** The WCAG contrast ratio between two opaque colours, 1..21. */
+fun contrastRatio(first: Long, second: Long): Double {
+    val a = colourLuminance(first)
+    val b = colourLuminance(second)
+    return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+}
+
+/**
+ * A tile's text colour as drawn: the chosen one, unless it cannot be
+ * read on the tile's background (under 3:1, where even a bold panel
+ * number disappears), in which case black or white, whichever the
+ * background really takes. The stored choice is untouched — change
+ * the background and the chosen text comes back — and the tile editor
+ * says when this has happened rather than silently keeping a colour
+ * nobody can see.
+ */
+fun readableTileText(backgroundArgb: Long, textArgb: Long): Long =
+    if (contrastRatio(backgroundArgb, textArgb) >= 3.0) {
+        textArgb
+    } else {
+        readableOnColour(backgroundArgb)
+    }
+
+/**
+ * The accent duotone an external icon wears by default, as a 4x5 colour
+ * matrix: each pixel's luminance, kept, in the accent's hue, with the
+ * dark end lifted to a quarter of the accent so a near-black logo stays
+ * recognisable on a dark card and the bright end landing on the accent
+ * itself. Alpha is preserved exactly, so a transparent logo keeps its
+ * shape. The original colours are one toggle away in either editor.
+ */
+fun accentDuotoneMatrix(accentArgb: Long): FloatArray {
+    val channels = listOf(16, 8, 0).map { colourChannel(accentArgb, it) / 255f }
+    val matrix = FloatArray(20)
+    channels.forEachIndexed { row, channel ->
+        // 0.75 of the luminance in this channel, plus a 0.25 lift.
+        matrix[row * 5] = channel * 0.75f * 0.2126f
+        matrix[row * 5 + 1] = channel * 0.75f * 0.7152f
+        matrix[row * 5 + 2] = channel * 0.75f * 0.0722f
+        matrix[row * 5 + 4] = channel * 0.25f * 255f
+    }
+    matrix[18] = 1f
+    return matrix
+}

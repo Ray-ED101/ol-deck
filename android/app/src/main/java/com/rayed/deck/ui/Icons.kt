@@ -36,7 +36,8 @@ fun DeckIconImage(icon: DeckIcon, color: Color, modifier: Modifier = Modifier) {
         val origin = Offset((size.width - s) / 2f, (size.height - s) / 2f)
         fun p(x: Float, y: Float) = Offset(origin.x + x * s, origin.y + y * s)
         val stroke = Stroke(
-            width = s * 0.065f,
+            // About the weight of the semibold text beside it, at any size.
+            width = s * 0.075f,
             cap = StrokeCap.Round,
             join = StrokeJoin.Round,
         )

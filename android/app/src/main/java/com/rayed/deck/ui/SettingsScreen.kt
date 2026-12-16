@@ -63,6 +63,10 @@ import com.rayed.deck.util.DeckThemeChoice
 import com.rayed.deck.util.IDLE_DIM_CHOICES
 import com.rayed.deck.util.IdleDimLevel
 import com.rayed.deck.util.MAX_FIRST_NAME_LENGTH
+import com.rayed.deck.util.NetworkRateUnit
+import com.rayed.deck.util.PanelLayouts
+import com.rayed.deck.util.key
+import com.rayed.deck.util.startPageIndex
 import com.rayed.deck.util.PanelPage
 import com.rayed.deck.util.PanelSettings
 import com.rayed.deck.util.PanelTextSize
@@ -70,7 +74,6 @@ import com.rayed.deck.util.colourChannel
 import com.rayed.deck.util.formatHexColour
 import com.rayed.deck.util.idleDimLabel
 import com.rayed.deck.util.isValidFirstName
-import com.rayed.deck.util.panelPageLabel
 import com.rayed.deck.util.parseHexColour
 import com.rayed.deck.util.withColourChannel
 
@@ -99,9 +102,11 @@ import com.rayed.deck.util.withColourChannel
 fun SettingsScreen(
     firstName: String,
     settings: PanelSettings,
+    layouts: PanelLayouts,
+    networkRateUnit: NetworkRateUnit,
     onEditLayout: () -> Unit,
     onDismiss: () -> Unit,
-    onSave: (String, PanelSettings) -> Unit,
+    onSave: (String, PanelSettings, NetworkRateUnit) -> Unit,
 ) {
     val tokens = LocalDeckTokens.current
     var name by remember { mutableStateOf(firstName) }
@@ -116,7 +121,24 @@ fun SettingsScreen(
     var theme by remember { mutableStateOf(settings.theme) }
     var corners by remember { mutableStateOf(settings.cardCorners) }
     var textSize by remember { mutableStateOf(settings.textSize) }
-    var startPage by remember { mutableStateOf(settings.startPage) }
+    // The effective start page: a deleted choice shows the page the
+    // panel really opens on, never a chip that is no longer there.
+    val effectiveStartKey = layouts.pageKeys()[
+        startPageIndex(layouts, settings.startPage, settings.startPageId)
+    ]
+    var startPage by remember {
+        mutableStateOf(
+            PanelPage.entries.firstOrNull { it.key() == effectiveStartKey }
+                ?: settings.startPage,
+        )
+    }
+    var startPageId by remember {
+        mutableStateOf(effectiveStartKey.takeIf { layouts.extraPages.any { page -> page.id == it } })
+    }
+    var pageCycle by remember { mutableStateOf(settings.pageCycleEnabled) }
+    // This phone's own choice, saved beside the draft but never in
+    // the synced settings it carries.
+    var rateUnit by remember { mutableStateOf(networkRateUnit) }
     var showBattery by remember { mutableStateOf(settings.showHeaderBattery) }
     var showPcName by remember { mutableStateOf(settings.showHeaderPcName) }
     var showConnection by remember { mutableStateOf(settings.showHeaderConnection) }
@@ -154,6 +176,7 @@ fun SettingsScreen(
                     cardCorners = corners,
                     textSize = textSize,
                     startPage = startPage,
+                    startPageId = startPageId,
                     showHeaderBattery = showBattery,
                     showHeaderPcName = showPcName,
                     showHeaderConnection = showConnection,
@@ -163,7 +186,9 @@ fun SettingsScreen(
                     showGitHubCi = showGitHubCi,
                     warningColour = warningColour,
                     criticalColour = criticalColour,
+                    pageCycleEnabled = pageCycle,
                 ),
+                rateUnit,
             )
         }
     }
@@ -343,7 +368,25 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 Text("Start page", color = TextSoft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
-                ChoiceFlow(PanelPage.entries, startPage, { panelPageLabel(it) }) { startPage = it }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PanelPage.entries
+                        .filter { it.key() in layouts.pageKeys() }
+                        .forEach { choice ->
+                            ChoiceChip(
+                                layouts.pageName(choice.key()),
+                                startPageId == null && startPage == choice,
+                            ) {
+                                startPage = choice
+                                startPageId = null
+                            }
+                        }
+                    layouts.extraPages.forEach { page ->
+                        ChoiceChip(page.name, startPageId == page.id) { startPageId = page.id }
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "The page the panel opens on next time; saving never moves " +
@@ -352,9 +395,30 @@ fun SettingsScreen(
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                 )
+                ToggleRow("Cycle pages", pageCycle) { pageCycle = it }
+                Text(
+                    "On, swiping past the last page wraps to the first. " +
+                        "Off, the first and last pages are hard ends.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
                 ToggleRow("Phone battery in header", showBattery) { showBattery = it }
                 ToggleRow("PC name in header", showPcName) { showPcName = it }
                 ToggleRow("Connection status in header", showConnection) { showConnection = it }
+                Spacer(Modifier.height(14.dp))
+                Text("Network speed", color = TextSoft, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                ChoiceFlow(NetworkRateUnit.entries, rateUnit, { it.label }) { rateUnit = it }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Mb/s is the unit connections are sold in; MB/s is a " +
+                        "download's own figure, eight times smaller. " +
+                        "Every network rate on this phone follows it.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
                 Spacer(Modifier.height(18.dp))
                 CardLabel("Dim when untouched")
                 Spacer(Modifier.height(8.dp))
@@ -473,11 +537,11 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val tokens = LocalDeckTokens.current
     Box(
         Modifier
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) tokens.accent else Color(0x14FFFFFF))
-            .border(1.dp, tokens.cardBorder, CircleShape)
+            .border(1.dp, tokens.cardBorder, RoundedCornerShape(10.dp))
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
     ) {
         Text(
             label,
@@ -513,7 +577,9 @@ private fun <T> ChoiceFlow(
 private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val tokens = LocalDeckTokens.current
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        // The whole row is the target, not the switch alone.
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

@@ -11,9 +11,11 @@ import com.rayed.deck.model.Actions
 import com.rayed.deck.util.AccentColour
 import com.rayed.deck.util.AlertThreshold
 import com.rayed.deck.util.BUILT_IN_TILE_KINDS
+import com.rayed.deck.util.ExtraPage
 import com.rayed.deck.util.CardCorners
 import com.rayed.deck.util.CUSTOM_TILE_KINDS
 import com.rayed.deck.util.DeckThemeChoice
+import com.rayed.deck.util.ElementOffset
 import com.rayed.deck.util.GridRect
 import com.rayed.deck.util.IdleDimLevel
 import com.rayed.deck.util.LAYOUT_COLUMNS
@@ -39,6 +41,7 @@ import com.rayed.deck.util.builtInCatalogueLabel
 import com.rayed.deck.util.configureTile
 import com.rayed.deck.util.defaultPanelLayouts
 import com.rayed.deck.util.prebuiltLabel
+import com.rayed.deck.util.tileElementIds
 import com.rayed.deck.util.tileLimits
 import com.rayed.deck.util.tileTitle
 import com.rayed.deck.util.validPageLayout
@@ -75,6 +78,11 @@ class TilePlacementTests {
             commandDetail = "Win+Shift+S",
             icon = "CAMERA",
         )
+        TileKind.TASKBAR_APP -> TileConfig(
+            taskbarId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            taskbarLabel = "Browser",
+        )
+        TileKind.WINDOWS_CONTROL -> TileConfig(controlId = "screen-snip")
         else -> TileConfig()
     }
 
@@ -104,33 +112,39 @@ class TilePlacementTests {
     }
 
     @Test
-    fun `the built in catalogue is all twelve, in kind order, once each`() {
+    fun `the built in catalogue is all sixteen, once each`() {
         assertEquals(
             listOf(
                 TileKind.CLOCK, TileKind.CPU, TileKind.MEMORY, TileKind.NETWORK,
                 TileKind.MEDIA, TileKind.SHORTCUTS, TileKind.VOLUME,
                 TileKind.CPU_HISTORY, TileKind.SYSTEM_MEMORY, TileKind.STORAGE,
                 TileKind.SYSTEM_NETWORK, TileKind.PROCESSES,
+                TileKind.GPU, TileKind.APP_VOLUME, TileKind.BRIGHTNESS,
+                TileKind.BRIGHTNESS_MIXER,
             ),
             BUILT_IN_TILE_KINDS,
         )
-        assertEquals(TileKind.entries.take(12), BUILT_IN_TILE_KINDS)
         // Built-in and custom between them are every kind there is, so
         // no kind is left with a page it belongs to or none at all.
         assertEquals(
             TileKind.entries.toSet(),
             (BUILT_IN_TILE_KINDS + CUSTOM_TILE_KINDS).toSet(),
         )
-        assertEquals(17, (BUILT_IN_TILE_KINDS + CUSTOM_TILE_KINDS).size)
+        assertEquals(23, (BUILT_IN_TILE_KINDS + CUSTOM_TILE_KINDS).size)
     }
 
     @Test
     fun `the catalogue tells the two drawings apart and renames no card`() {
         assertEquals(
             listOf(
-                "Clock", "CPU", "Memory", "Network", "Now playing", "Shortcuts",
-                "Volume", "CPU history", "Memory (detailed)", "Storage",
-                "Network (large)", "Top processes",
+                "Clock", "CPU · number + graph", "Memory · number + bar",
+                "Network · graph", "Now playing", "Shortcuts · 4 buttons",
+                "Master volume", "CPU · wide preset, same card",
+                "Memory detailed · bar + totals", "Storage · drive bars",
+                "Network large · number + graph", "Top processes",
+                "GPU · graph + VRAM bar", "App volume · mixer",
+                "Brightness · display slider",
+                "Brightness mixer · all displays",
             ),
             BUILT_IN_TILE_KINDS.map(::builtInCatalogueLabel),
         )
@@ -357,10 +371,10 @@ class TilePlacementTests {
         assertNull(
             validPageLayout(listOf(clock, clock.copy(rect = GridRect(10, 0, 10, 8)))),
         )
-        // Off the grid, under the minimum, over the maximum, blank id.
+        // Off the grid, under the minimum, blank id. There is no
+        // maximum but the grid itself (V071Tests).
         assertNull(validPageLayout(listOf(clock.copy(rect = GridRect(39, 0, 10, 8)))))
         assertNull(validPageLayout(listOf(clock.copy(rect = GridRect(0, 0, 9, 8)))))
-        assertNull(validPageLayout(listOf(clock.copy(rect = GridRect(0, 0, 29, 8)))))
         assertNull(validPageLayout(listOf(clock.copy(id = " "))))
         // A page past the safety bound, however its tiles sit.
         assertNull(
@@ -567,6 +581,13 @@ class TilePlacementTests {
             val renamed = TileConfig(
                 titleOverride = expensive(MAX_TITLE_OVERRIDE_LENGTH),
                 subtitleOverride = expensive(MAX_SUBTITLE_OVERRIDE_LENGTH),
+                themeAccent = "#2997FF",
+                themeBackground = "#121218",
+                themeText = "#FFFFFF",
+                iconThemed = false,
+                elementOffsets = tileElementIds(kind).map {
+                    ElementOffset(it, -900, 900, 3000, 400)
+                },
             )
             PanelTile(
                 // The full 64 units an id may be, in the same dear text
@@ -617,6 +638,9 @@ class TilePlacementTests {
                 system = fullest(0, kind),
                 home = fullest(1, kind),
                 controls = fullest(2, kind),
+                extraPages = (0 until 5).map {
+                    ExtraPage("page-fullest$it", expensive(24), fullest(3 + it, kind))
+                },
             )
             PanelPage.entries.forEach { page ->
                 assertEquals(

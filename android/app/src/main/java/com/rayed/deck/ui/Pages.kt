@@ -40,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -49,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,19 +61,25 @@ import com.rayed.deck.net.formatCiAge
 import com.rayed.deck.util.Format
 import com.rayed.deck.util.OPTIMISTIC_VOLUME_TIMEOUT_MS
 import com.rayed.deck.util.PanelSettings
+import com.rayed.deck.util.SliderOrientation
+import com.rayed.deck.util.hardwareTitle
 import com.rayed.deck.util.PendingVolume
 import com.rayed.deck.util.ProcessSort
 import com.rayed.deck.util.availableProcessSorts
 import com.rayed.deck.util.effectiveProcessSort
 import com.rayed.deck.util.formatClock
 import com.rayed.deck.util.formatProcessCpu
+import com.rayed.deck.util.formatProcessNetwork
+import com.rayed.deck.util.processSortLabel
 import com.rayed.deck.util.friendlyProcessName
+import com.rayed.deck.util.graphHistory
 import com.rayed.deck.util.homeShortcutTiles
 import com.rayed.deck.util.mediaSwitchCount
 import com.rayed.deck.util.mediaTimeline
 import com.rayed.deck.util.processesForSort
 import com.rayed.deck.util.reconciledPendingVolume
 import com.rayed.deck.util.sanitizeHomeShortcutIds
+import com.rayed.deck.util.shownTileSubtitle
 import com.rayed.deck.util.usedPercent
 import com.rayed.deck.util.usageLevel
 import kotlinx.coroutines.delay
@@ -97,7 +103,7 @@ typealias RunAction = (String, String) -> Unit
 // card: CPU and CPU history their history line, Memory its available
 // line, System memory its available/total row, Clock its PC-uptime
 // line (the date stays, and has its own toggle), System network its
-// "Mb/s down · up" line, Volume its device line. Home Network, Media,
+// network-rate line, Volume its device line. Home Network, Media,
 // Shortcuts, Storage and Top processes have no secondary line that is
 // not a measurement, so a subtitle there stands as one small extra
 // line and the weighted content gives it the room. The time, every
@@ -110,30 +116,43 @@ fun CpuCard(
     modifier: Modifier,
     titleOverride: String? = null,
     subtitleOverride: String? = null,
+    // CPU_HISTORY's shipped element ids have no separate "detail"
+    // (it lived inside the graph), so its history line is drawn
+    // plainly in the same place rather than inventing a synced id
+    // the PC contract would drop. The drawing is otherwise one card.
+    detailElement: Boolean = true,
 ) {
     val tokens = LocalDeckTokens.current
     DeckCard(modifier) {
-        CardLabel(titleOverride ?: "CPU")
-        Spacer(Modifier.height(4.dp))
-        BigPercent(Format.percent(state.cpuPercent))
-        // No meter bar: the big number is the exact level, and a bar
+        // The shared CPU/GPU header, fixed slots and all.
+        HardwareHeader(
+            hardwareTitle(titleOverride, state.cpuName, "CPU"),
+            state.cpuTemperatureCelsius,
+            "${Format.percent(state.cpuPercent)}%",
+        )
+        // No meter bar: the header number is the exact level, and a bar
         // under it only repeated it. The real history, on the same
         // fixed 0-100 scale as System, shows where it has been.
-        Sparkline(
-            state.cpuHistory,
-            tokens.accent,
-            Modifier.fillMaxWidth().weight(1f).padding(vertical = 4.dp),
-            maxValue = 100.0,
-            gridlines = true,
-            usageStress = true,
-        )
-        SubText(
-            subtitleOverride ?: if (state.cpuHistory.size >= 2) {
-                "Last ${state.cpuHistory.size} seconds"
-            } else {
-                "Collecting history"
-            },
-        )
+        MovableElement("graph", Modifier.fillMaxWidth().weight(1f)) {
+            Sparkline(
+                graphHistory(state.cpuHistory, state.cpuPercent),
+                tokens.accent,
+                Modifier.fillMaxSize().padding(vertical = 2.dp),
+                maxValue = 100.0,
+                gridlines = true,
+                usageStress = true,
+            )
+        }
+        val detail = subtitleOverride ?: if (state.cpuHistory.size >= 2) {
+            "Last ${state.cpuHistory.size} seconds"
+        } else {
+            "Collecting history"
+        }
+        if (detailElement) {
+            MovableElement("detail") { SubText(detail) }
+        } else {
+            SubText(detail)
+        }
     }
 }
 
@@ -145,29 +164,39 @@ fun NetworkCard(
     subtitleOverride: String? = null,
 ) {
     val tokens = LocalDeckTokens.current
+    val rateUnit = LocalNetworkRateUnit.current
     DeckCard(modifier) {
         NetworkLabel(state, titleOverride)
-        Sparkline(
-            state.network.historyDownBytesPerSecond,
-            tokens.accent,
-            Modifier.fillMaxWidth().weight(1f).padding(vertical = 4.dp),
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                "↓ ${Format.megabitsPerSecond(state.network.downBytesPerSecond)} Mb/s",
-                color = TextSoft,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-            Text(
-                "↑ ${Format.megabitsPerSecond(state.network.upBytesPerSecond)}",
-                color = TextMuted,
-                fontSize = 12.sp,
-                maxLines = 1,
+        MovableElement("graph", Modifier.fillMaxWidth().weight(1f)) {
+            Sparkline(
+                state.network.historyDownBytesPerSecond,
+                tokens.accent,
+                Modifier.fillMaxSize().padding(vertical = 2.dp),
             )
         }
-        subtitleOverride?.let { SubText(it) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            MovableElement("down") {
+                Text(
+                    "↓ ${Format.networkRate(state.network.downBytesPerSecond, rateUnit)} ${rateUnit.label}",
+                    color = tokens.textSoft,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+            MovableElement("up") {
+                Text(
+                    "↑ ${Format.networkRate(state.network.upBytesPerSecond, rateUnit)}",
+                    color = tokens.textMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+        // Only a subtitle the user wrote; a sample invents none.
+        shownTileSubtitle(subtitleOverride)?.let {
+            MovableElement("detail") { SubText(it) }
+        }
     }
 }
 
@@ -181,6 +210,9 @@ fun ShortcutsCard(
     state: DeckState,
     shortcutIds: List<String>,
     shortcutLabels: List<String> = emptyList(),
+    /** Each button's own picked logo, by button place. */
+    shortcutLogos: Map<Int, ImageBitmap> = emptyMap(),
+    iconThemed: Boolean = true,
     titleOverride: String? = null,
     subtitleOverride: String? = null,
     runAction: RunAction,
@@ -189,43 +221,56 @@ fun ShortcutsCard(
     modifier: Modifier,
 ) {
     DeckCard(modifier) {
-        CardLabel(titleOverride ?: "Shortcuts")
-        subtitleOverride?.let { SubText(it) }
+        MovableElement("title") { CardLabel(titleOverride ?: "Shortcuts") }
+        shownTileSubtitle(subtitleOverride)?.let {
+            MovableElement("subtitle") { SubText(it) }
+        }
         Spacer(Modifier.height(8.dp))
-        homeShortcutTiles(sanitizeHomeShortcutIds(shortcutIds))
-            .chunked(2).forEachIndexed { index, pair ->
-                if (index > 0) Spacer(Modifier.height(7.dp))
-                Row(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    pair.forEachIndexed { column, action ->
-                        val enabled = state.isAvailable(action.id)
-                        val mutedShortcut = action.id == Actions.MUTE_VOLUME &&
-                            enabled && state.volume.available && state.volume.muted
-                        // A renamed button keeps its name muted or not,
-                        // like a renamed action tile; the highlight is
-                        // what says the PC sound is off.
-                        val renamed = shortcutLabels.getOrNull(index * 2 + column)
-                            ?.takeIf { it.isNotBlank() }
-                        val buttonTitle = renamed
-                            ?: if (mutedShortcut) "Unmute" else action.title
-                        ShortcutButton(
-                            buttonTitle,
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            pending = action.id in pendingActions,
-                            highlighted = mutedShortcut,
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+                homeShortcutTiles(sanitizeHomeShortcutIds(shortcutIds))
+                    .chunked(2).forEachIndexed { index, pair ->
+                        if (index > 0) Spacer(Modifier.height(7.dp))
+                        Row(
+                            Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            if (action.id in Actions.confirmedIds) {
-                                onConfirmRequest(action.id)
-                            } else {
-                                runAction(action.id, buttonTitle)
+                            pair.forEachIndexed { column, action ->
+                                val enabled = state.isAvailable(action.id)
+                                val mutedShortcut = action.id == Actions.MUTE_VOLUME &&
+                                    enabled && state.volume.available && state.volume.muted
+                                // A renamed button keeps its name muted or not,
+                                // like a renamed action tile; the highlight is
+                                // what says the PC sound is off.
+                                val renamed = shortcutLabels.getOrNull(index * 2 + column)
+                                    ?.takeIf { it.isNotBlank() }
+                                val buttonTitle = renamed
+                                    ?: if (mutedShortcut) "Unmute" else action.title
+                                MovableElement(
+                                    "button${index * 2 + column + 1}",
+                                    Modifier.weight(1f).fillMaxHeight(),
+                                ) {
+                                ShortcutButton(
+                                    buttonTitle,
+                                    enabled = enabled,
+                                    modifier = Modifier.fillMaxSize(),
+                                    pending = action.id in pendingActions,
+                                    highlighted = mutedShortcut,
+                                    running = enabled &&
+                                        state.actionRunning[action.id] == true,
+                                    logo = shortcutLogos[index * 2 + column],
+                                    iconThemed = iconThemed,
+                                ) {
+                                    if (action.id in Actions.confirmedIds) {
+                                        onConfirmRequest(action.id)
+                                    } else {
+                                        runAction(action.id, buttonTitle)
+                                    }
+                                }
+                                }
                             }
                         }
                     }
-                }
-            }
+        }
     }
 }
 
@@ -233,14 +278,16 @@ fun ShortcutsCard(
 @Composable
 private fun NetworkLabel(state: DeckState, titleOverride: String? = null) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        CardLabel(titleOverride ?: "Network")
-        Text(
-            Format.ping(state.network.pingMs),
-            color = TextMuted,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
+        MovableElement("title") { CardLabel(titleOverride ?: "Network") }
+        MovableElement("ping") {
+            Text(
+                Format.ping(state.network.pingMs),
+                color = LocalDeckTokens.current.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -253,28 +300,37 @@ fun HomeMemoryCard(
 ) {
     val tokens = LocalDeckTokens.current
     val percent = usedPercent(state.memory.usedBytes, state.memory.totalBytes)
-    val color = tokens.usageColor(usageLevel(percent), DeckGreen)
+    val color = tokens.usageColor(usageLevel(percent), tokens.accent)
     DeckCard(modifier) {
-        CardLabel(titleOverride ?: "Memory")
-        Spacer(Modifier.weight(0.5f))
-        BigPercent(Format.percent(percent), color)
-        Spacer(Modifier.weight(1f))
-        MeterBar(
-            Format.fraction(state.memory.usedBytes, state.memory.totalBytes),
-            color,
-            barHeight = 8.dp,
-        )
-        Spacer(Modifier.height(7.dp))
-        Text(
-            "${Format.bytes(state.memory.usedBytes)} of " +
-                Format.bytes(state.memory.totalBytes),
-            color = TextSoft,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        SubText(subtitleOverride ?: "${Format.bytes(availableBytes(state))} available")
+        MovableElement("title") { CardLabel(titleOverride ?: "Memory") }
+        // The reading, then the bar as a real piece of the tile, then
+        // its figures: the height is shared between them instead of
+        // pooling in one empty middle.
+        Spacer(Modifier.weight(0.4f))
+        MovableElement("value") { BigPercent(Format.percent(percent)) }
+        Spacer(Modifier.weight(0.6f))
+        MovableElement("bar", Modifier.fillMaxWidth()) {
+            MeterBar(
+                Format.fraction(state.memory.usedBytes, state.memory.totalBytes),
+                color,
+                barHeight = 14.dp,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        MovableElement("detail") {
+            Text(
+                "${Format.bytes(state.memory.usedBytes)} of " +
+                    Format.bytes(state.memory.totalBytes),
+                color = tokens.textSoft,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        MovableElement("extra") {
+            SubText(subtitleOverride ?: "${Format.bytes(availableBytes(state))} available")
+        }
     }
 }
 
@@ -294,9 +350,18 @@ fun ClockCard(
     subtitleOverride: String? = null,
 ) {
     var now by remember { mutableStateOf(Date()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(settings.showClockSeconds) {
         while (true) {
-            delay(1_000)
+            // Every second only while seconds are shown; otherwise
+            // wake just past the next minute, never a 1s redraw loop
+            // for a clock that changes sixty times an hour.
+            delay(
+                if (settings.showClockSeconds) {
+                    1_000
+                } else {
+                    60_050 - System.currentTimeMillis() % 60_000
+                },
+            )
             now = Date()
         }
     }
@@ -306,85 +371,103 @@ fun ClockCard(
     val date = remember(now) {
         SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now)
     }
+    val tokens = LocalDeckTokens.current
     DeckCard(modifier) {
-        CardLabel(titleOverride ?: state.hostName.ifBlank { "PC" })
+        MovableElement("title") {
+            CardLabel(titleOverride ?: state.hostName.ifBlank { "PC" })
+        }
         // The time and date sit in the middle of the card, not under
         // the label with the bottom half left over.
         Spacer(Modifier.weight(1f))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                clock.time,
-                color = Color.White,
-                // Seconds earn their room from the digits, not the card.
-                fontSize = if (settings.showClockSeconds) 34.sp else 42.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-            if (clock.suffix.isNotEmpty()) {
+        MovableElement("value") {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        clock.time,
+                        color = tokens.text,
+                        // Seconds earn their room from the digits, not the card.
+                        fontSize = if (settings.showClockSeconds) 34.sp else 42.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    if (clock.suffix.isNotEmpty()) {
+                        Text(
+                            " ${clock.suffix}",
+                            color = tokens.textMuted,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 7.dp),
+                        )
+                    }
+                }
+        }
+        if (settings.showClockDate || LocalStaticEditorPreview.current) {
+            MovableElement("date") {
                 Text(
-                    " ${clock.suffix}",
-                    color = TextMuted,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 7.dp),
-                )
-            }
-        }
-        if (settings.showClockDate) {
-            Text(
-                date,
-                color = TextSoft,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        // A subtitle the user wrote stands even on a compact card;
-        // the uptime it replaces is the line that gives way.
-        if (subtitleOverride != null) {
-            SubText(subtitleOverride)
-        } else if (!compact) {
-            SubText("PC uptime ${Format.uptime(state.uptimeSeconds)}")
-        }
-        if (!compact && settings.showGitHubCi && ciRepo != null && ciRun != null) {
-            // The optional CI line, only ever for a repository the user
-            // typed and a run GitHub really answered with.
-            Spacer(Modifier.height(6.dp))
-            val age = ciRun.startedAtMs?.let { formatCiAge(now.time, it) }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.semantics {
-                    contentDescription = listOfNotNull(
-                        "GitHub CI $ciRepo",
-                        ciRun.label,
-                        ciRun.branch?.let { "branch $it" },
-                        age,
-                    ).joinToString(", ")
-                },
-            ) {
-                Box(
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when (ciRun.status) {
-                                CiStatus.SUCCESS -> DeckGreen
-                                CiStatus.FAILURE -> DeckRed
-                                CiStatus.RUNNING -> DeckAmber
-                                CiStatus.OTHER -> TextMuted
-                            },
-                        ),
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    listOfNotNull(ciRepo.repo, ciRun.label, ciRun.branch, age)
-                        .joinToString(" · "),
-                    color = TextSoft,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    date,
+                    color = tokens.textSoft,
+                    fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+        MovableElement("detail") {
+                // A subtitle the user wrote stands even on a compact card;
+                // the uptime it replaces is the line that gives way.
+                if (subtitleOverride != null) {
+                    SubText(subtitleOverride)
+                } else if (!compact) {
+                    SubText("PC uptime ${Format.uptime(state.uptimeSeconds)}")
+                }
+        }
+        if (LocalStaticEditorPreview.current &&
+            !(settings.showGitHubCi && ciRepo != null && ciRun != null)
+        ) {
+            MovableElement("ci") { SubText("CI · sample") }
+        }
+        if (!compact && settings.showGitHubCi && ciRepo != null && ciRun != null) {
+            MovableElement("ci") {
+              Column {
+                    // The optional CI line, only ever for a repository the user
+                    // typed and a run GitHub really answered with.
+                    Spacer(Modifier.height(6.dp))
+                    val age = ciRun.startedAtMs?.let { formatCiAge(now.time, it) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.semantics {
+                            contentDescription = listOfNotNull(
+                                "GitHub CI $ciRepo",
+                                ciRun.label,
+                                ciRun.branch?.let { "branch $it" },
+                                age,
+                            ).joinToString(", ")
+                        },
+                    ) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when (ciRun.status) {
+                                        CiStatus.SUCCESS -> DeckGreen
+                                        CiStatus.FAILURE -> DeckRed
+                                        CiStatus.RUNNING -> DeckAmber
+                                        CiStatus.OTHER -> tokens.textMuted
+                                    },
+                                ),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            listOfNotNull(ciRepo.repo, ciRun.label, ciRun.branch, age)
+                                .joinToString(" · "),
+                            color = tokens.textSoft,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+              }
             }
         }
         Spacer(Modifier.weight(1f))
@@ -415,37 +498,41 @@ fun MediaCard(
     // Null for one session or an older agent: no switch, and the card
     // is the shipped one untouched.
     val switchCount = mediaSwitchCount(state.mediaSessions)
-    DeckCard(modifier) {
+    // The cover's own colour as a wash, sampled once per artwork
+    // (ui/ArtworkImage.kt), never over a background the tile chose.
+    val tint = remember(artwork) { artwork?.let(::artworkTint) }
+        ?.takeIf { !tokens.customCard }
+    DeckCard(modifier, tint = tint) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             if (showArtwork) {
-            Box(
-                Modifier
-                    .fillMaxHeight()
-                    .widthIn(max = 150.dp)
-                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(tokens.accent, Color(0xFF5E5CE6), DeckPink),
-                        ),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (artwork != null) {
-                    // The real cover, filling the same square; the
-                    // gradient behind it is the fallback, not a frame.
-                    Image(
-                        bitmap = artwork,
-                        contentDescription = "Now playing artwork",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                } else {
-                    DeckIconImage(
-                        DeckIcon.MUSIC,
-                        Color.White.copy(alpha = 0.92f),
-                        Modifier.fillMaxSize(0.46f),
-                    )
+            MovableElement("artwork", Modifier.fillMaxHeight()) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .widthIn(max = 150.dp * (LocalTileFrame.current?.scale ?: 1f))
+                        .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                        .clip(RoundedCornerShape(tokens.innerRadius))
+                        // Flat accent surface, no gradient: the cover
+                        // is the colour here, the fallback is not.
+                        .background(tokens.accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (artwork != null) {
+                        // The real cover, filling the same square; the
+                        // gradient behind it is the fallback, not a frame.
+                        Image(
+                            bitmap = artwork,
+                            contentDescription = "Now playing artwork",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        DeckIconImage(
+                            DeckIcon.MUSIC,
+                            Color.White.copy(alpha = 0.92f),
+                            Modifier.fillMaxSize(0.46f),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(16.dp))
@@ -455,93 +542,111 @@ fun MediaCard(
             // the shipped one, at the shipped size.
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 Column(Modifier.fillMaxSize()) {
-                    CardLabel(titleOverride ?: "Now playing")
+                    MovableElement("title") {
+                        CardLabel(titleOverride ?: "Now playing")
+                    }
                     Spacer(Modifier.height(3.dp))
-                    val title = when {
-                        !state.media.available -> "Unavailable on this PC"
-                        state.media.title == null -> "Nothing playing"
-                        else -> state.media.title
+                    run {
+                            val title = when {
+                                !state.media.available -> "Unavailable on this PC"
+                                state.media.title == null -> "Nothing playing"
+                                else -> state.media.title
+                            }
+                        MovableElement("track", Modifier.fillMaxWidth()) {
+                            Text(
+                                title,
+                                color = tokens.text,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                // Only while the switch floats over the header:
+                                // a long title ends before it, not under it.
+                                modifier = if (switchCount != null) {
+                                    Modifier.padding(end = 60.dp)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
+                        MovableElement("artist", Modifier.fillMaxWidth()) {
+                            Text(
+                                state.media.artist ?: if (state.media.available) {
+                                    "Media keys still work"
+                                } else {
+                                    "The PC is not reporting media"
+                                },
+                                color = tokens.textMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        // The song and artist above are the PC's, always;
+                        // a renamed subtitle is one small line of its own.
+                        shownTileSubtitle(subtitleOverride)?.let { MovableElement("subtitle") { SubText(it) } }
                     }
-                    Text(
-                        title,
-                        color = Color.White,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        // Only while the switch floats over the header:
-                        // a long title ends before it, not under it.
-                        modifier = if (switchCount != null) {
-                            Modifier.padding(end = 60.dp)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    Text(
-                        state.media.artist ?: if (state.media.available) {
-                            "Media keys still work"
-                        } else {
-                            "The PC is not reporting media"
-                        },
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    // The song and artist above are the PC's, always;
-                    // a renamed subtitle is one small line of its own.
-                    subtitleOverride?.let { SubText(it) }
                     Spacer(Modifier.weight(1f))
-                    if (hasTimeline) {
-                        MediaProgress(
-                            state.media,
-                            receivedAtMs,
-                            mediaGraceEpoch,
-                            onSeek,
-                            onSeekInteracting,
-                        )
-                        Spacer(Modifier.height(4.dp))
+                    MovableElement("progress", Modifier.fillMaxWidth()) {
+                        Column {
+                            if (hasTimeline) {
+                                MediaProgress(
+                                    state.media,
+                                    receivedAtMs,
+                                    mediaGraceEpoch,
+                                    onSeek,
+                                    onSeekInteracting,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                            }
+                        }
                     }
-                    // Spread over the text column rather than huddled at its
-                    // left edge, so nothing playing still fills the card.
                     Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MediaButton(
-                            MediaGlyph.PREVIOUS,
-                            primary = false,
-                            enabled = state.isAvailable(Actions.MEDIA_PREVIOUS),
-                            description = "Previous track",
-                            compact = hasTimeline,
-                            pending = Actions.MEDIA_PREVIOUS in pendingActions,
-                        ) { runAction(Actions.MEDIA_PREVIOUS, "Previous") }
-                        MediaButton(
-                            if (state.media.isPlaying) MediaGlyph.PAUSE else MediaGlyph.PLAY,
-                            primary = true,
-                            enabled = state.isAvailable(Actions.MEDIA_PLAY_PAUSE),
-                            description = if (state.media.isPlaying) "Pause" else "Play",
-                            compact = hasTimeline,
-                            pending = Actions.MEDIA_PLAY_PAUSE in pendingActions,
-                        ) { runAction(Actions.MEDIA_PLAY_PAUSE, "Play / pause") }
-                        MediaButton(
-                            MediaGlyph.NEXT,
-                            primary = false,
-                            enabled = state.isAvailable(Actions.MEDIA_NEXT),
-                            description = "Next track",
-                            compact = hasTimeline,
-                            pending = Actions.MEDIA_NEXT in pendingActions,
-                        ) { runAction(Actions.MEDIA_NEXT, "Next") }
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MovableElement("previous") {
+                            MediaButton(
+                                MediaGlyph.PREVIOUS,
+                                primary = false,
+                                enabled = state.isAvailable(Actions.MEDIA_PREVIOUS),
+                                description = "Previous track",
+                                compact = hasTimeline,
+                                pending = Actions.MEDIA_PREVIOUS in pendingActions,
+                            ) { runAction(Actions.MEDIA_PREVIOUS, "Previous") }
+                            }
+                            MovableElement("play") {
+                            MediaButton(
+                                if (state.media.isPlaying) MediaGlyph.PAUSE else MediaGlyph.PLAY,
+                                primary = true,
+                                enabled = state.isAvailable(Actions.MEDIA_PLAY_PAUSE),
+                                description = if (state.media.isPlaying) "Pause" else "Play",
+                                compact = hasTimeline,
+                                pending = Actions.MEDIA_PLAY_PAUSE in pendingActions,
+                            ) { runAction(Actions.MEDIA_PLAY_PAUSE, "Play / pause") }
+                            }
+                            MovableElement("next") {
+                            MediaButton(
+                                MediaGlyph.NEXT,
+                                primary = false,
+                                enabled = state.isAvailable(Actions.MEDIA_NEXT),
+                                description = "Next track",
+                                compact = hasTimeline,
+                                pending = Actions.MEDIA_NEXT in pendingActions,
+                            ) { runAction(Actions.MEDIA_NEXT, "Next") }
+                            }
                     }
                 }
                 switchCount?.let { count ->
-                    MediaSwitch(
-                        count,
-                        pending = mediaSwitchPending,
-                        modifier = Modifier.align(Alignment.TopEnd),
-                        onClick = onMediaSwitchRequest,
-                    )
+                    MovableElement("switch", Modifier.align(Alignment.TopEnd)) {
+                        MediaSwitch(
+                            count,
+                            pending = mediaSwitchPending,
+                            modifier = Modifier,
+                            onClick = onMediaSwitchRequest,
+                        )
+                    }
                 }
             }
         }
@@ -575,20 +680,20 @@ private fun MediaSwitch(
             .semantics {
                 contentDescription = "Media source, $count sources. Choose which one shows"
             }
-            .clickable(enabled = !pending, onClick = onClick),
+            .clickable(enabled = !pending && LocalElementEdit.current == null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             Modifier
                 .height(24.dp)
-                .clip(CircleShape)
+                .clip(RoundedCornerShape(8.dp))
                 .background(
-                    if (pending) tokens.accent.copy(alpha = 0.24f) else Color(0x14FFFFFF),
+                    if (pending) tokens.accent.copy(alpha = 0.24f) else tokens.text.copy(alpha = 0.08f),
                 )
                 .border(
                     1.dp,
                     if (pending) tokens.accent else tokens.cardBorder,
-                    CircleShape,
+                    RoundedCornerShape(8.dp),
                 )
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -597,7 +702,7 @@ private fun MediaSwitch(
             Spacer(Modifier.width(5.dp))
             Text(
                 "$count",
-                color = TextSoft,
+                color = tokens.textSoft,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -617,8 +722,12 @@ fun VolumeCard(
     compact: Boolean = false,
     titleOverride: String? = null,
     subtitleOverride: String? = null,
+    setAudioDefault: (String, String) -> Unit = { _, _ -> },
+    refreshStateNow: () -> Unit = {},
+    sliderOrientation: SliderOrientation = SliderOrientation.HORIZONTAL,
 ) {
     val tokens = LocalDeckTokens.current
+    var audioPicker by remember { mutableStateOf<String?>(null) }
     var level by remember { mutableFloatStateOf(state.volume.level.toFloat()) }
     // The last level handed to the sender, so float wiggles inside one
     // percent do not resend it, and the level the finger chose that the
@@ -672,138 +781,264 @@ fun VolumeCard(
     }
 
     val muted = state.volume.available && state.volume.muted
+    // A short tile keeps every control by giving the slider strip
+    // and the mute switch less room, never by clipping the source
+    // chips off the card's edge (the minimum tile did exactly that).
+    val small = (LocalTileFrame.current?.height ?: 160.dp) < 150.dp
+    val onLevelChange: (Float) -> Unit = { changed ->
+        level = changed
+        // Recorded before anything is sent, so no poll from here on
+        // can snap the slider back under the finger.
+        val requested = changed.roundToInt()
+        pendingVolume = PendingVolume(requested, SystemClock.uptimeMillis())
+        // Live while dragging; the sender coalesces and throttles.
+        if (requested != lastRequested) {
+            lastRequested = requested
+            setVolume(requested, false)
+        }
+    }
+    val onLevelFinished: (Float) -> Unit = { finalLevel ->
+        // Always offer the final level, even if it was already sent
+        // mid-drag; the coalescer drops it only if it is the level
+        // already in flight.
+        level = finalLevel
+        val requested = finalLevel.roundToInt()
+        lastRequested = requested
+        pendingVolume = PendingVolume(requested, SystemClock.uptimeMillis())
+        setVolume(requested, true)
+    }
+    // Swipe-versus-slider, unchanged from v0.2 and the same in both
+    // orientations: this only watches touches in the initial pass
+    // and consumes nothing, outside the slider's own pointer input,
+    // so it reports the finger down before the slider or the pager
+    // see any movement and the pager is switched off for exactly as
+    // long as the finger stays on the slider.
+    val watcher = Modifier.pointerInput(state.volume.available) {
+        if (!state.volume.available) return@pointerInput
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                reportInteracting(event.changes.any { it.pressed })
+            }
+        }
+    }
     DeckCard(modifier) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CardLabel(titleOverride ?: "Volume")
-            Text(
-                when {
-                    !state.volume.available -> "\u2014"
-                    muted -> "Muted · ${level.roundToInt()}%"
-                    else -> "${level.roundToInt()}%"
-                },
-                color = if (muted) DeckPink else Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // The speaker itself is the mute switch, with a real tap
-            // target; the slider below is untouched by it.
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(tokens.innerRadius))
-                    .background(
-                        if (muted) DeckPink.copy(alpha = 0.18f) else tokens.accent.copy(alpha = 0.18f),
-                    )
-                    .then(
-                        if (Actions.MUTE_VOLUME in pendingActions) {
-                            Modifier.border(1.5.dp, tokens.accent, RoundedCornerShape(tokens.innerRadius))
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .semantics {
-                        contentDescription = if (muted) "Unmute PC" else "Mute PC"
-                    }
-                    .clickable(
-                        enabled = state.volume.available &&
-                            state.isAvailable(Actions.MUTE_VOLUME),
-                    ) {
-                        runAction(
-                            Actions.MUTE_VOLUME,
-                            if (muted) "Unmute" else "Mute",
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                DeckIconImage(
-                    if (muted) DeckIcon.SPEAKER_MUTED else DeckIcon.SPEAKER,
+            MovableElement("title") { CardLabel(titleOverride ?: "Volume") }
+            MovableElement("value") {
+                Text(
                     when {
-                        !state.volume.available -> TextMuted
-                        muted -> DeckPink
-                        else -> tokens.accentIcon
+                        !state.volume.available -> "—"
+                        muted -> "Muted · ${level.roundToInt()}%"
+                        else -> "${level.roundToInt()}%"
                     },
-                    Modifier.size(20.dp),
+                    color = if (muted) DeckPink else tokens.text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
-            if (!compact || subtitleOverride != null) {
-            Spacer(Modifier.width(10.dp))
-            Text(
-                when {
-                    !state.volume.available -> "No output device"
-                    subtitleOverride != null -> subtitleOverride
-                    // The PC's real output device when it names one; the
-                    // muted state already reads above and in the icon.
-                    state.volume.deviceName != null -> state.volume.deviceName
-                    muted -> "Muted on the PC"
-                    else -> "PC speakers"
-                },
-                color = TextSoft,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            }
         }
-        Spacer(Modifier.weight(1f))
-        VolumeSlider(
-            value = level,
-            enabled = state.volume.available,
-            muted = muted,
-            onValueChange = { changed ->
-                level = changed
-                // Recorded before anything is sent, so no poll from
-                // here on can snap the slider back under the finger.
-                val requested = changed.roundToInt()
-                pendingVolume = PendingVolume(requested, SystemClock.uptimeMillis())
-                // Live while dragging; the sender coalesces and throttles.
-                if (requested != lastRequested) {
-                    lastRequested = requested
-                    setVolume(requested, false)
+        if (sliderOrientation == SliderOrientation.VERTICAL) {
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                MovableElement("slider", Modifier.width(52.dp).fillMaxHeight()) {
+                    VerticalVolumeSlider(
+                        value = level,
+                        enabled = state.volume.available,
+                        muted = muted,
+                        onValueChange = onLevelChange,
+                        onValueChangeFinished = onLevelFinished,
+                        modifier = Modifier.fillMaxSize().then(watcher),
+                    )
                 }
-            },
-            onValueChangeFinished = { finalLevel ->
-                // Always offer the final level, even if it was already sent
-                // mid-drag; the coalescer drops it only if it is the level
-                // already in flight.
-                level = finalLevel
-                val requested = finalLevel.roundToInt()
-                lastRequested = requested
-                pendingVolume = PendingVolume(requested, SystemClock.uptimeMillis())
-                // Final: once this send lands, state is asked for at
-                // once rather than at the next poll tick.
-                setVolume(requested, true)
-            },
-            // Swipe-versus-slider, unchanged from v0.2: this only watches
-            // touches in the initial pass and consumes nothing, and it
-            // sits outside the slider's own pointer input, so it reports
-            // the finger down before the slider or the pager see any
-            // movement. That disables the pager's user scrolling for
-            // exactly as long as the finger stays on the slider, so the
-            // pager cannot claim the horizontal drag once it passes
-            // touch slop.
-            modifier = Modifier.pointerInput(state.volume.available) {
-                if (!state.volume.available) return@pointerInput
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        reportInteracting(event.changes.any { it.pressed })
+                Spacer(Modifier.width(10.dp))
+                Column(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        VolumeMuteElement(state, muted, pendingActions, small, runAction)
+                        if (!compact || subtitleOverride != null) {
+                            Spacer(Modifier.width(10.dp))
+                            MovableElement("detail", Modifier.weight(1f)) {
+                                VolumeDetailText(state, muted, subtitleOverride)
+                            }
+                        }
+                    }
+                    state.audioDevices?.let { devices ->
+                        Spacer(Modifier.height(8.dp))
+                        MovableElement("output", Modifier.fillMaxWidth()) {
+                            SelectorChip(
+                                "Out: ${devices.outputs.firstOrNull { it.current }?.name ?: "—"}",
+                                enabled = devices.outputs.isNotEmpty(),
+                            ) { audioPicker = "output" }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        MovableElement("input", Modifier.fillMaxWidth()) {
+                            SelectorChip(
+                                "In: ${devices.inputs.firstOrNull { it.current }?.name ?: "—"}",
+                                enabled = devices.inputs.isNotEmpty(),
+                            ) { audioPicker = "input" }
+                        }
                     }
                 }
-            },
-        )
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                VolumeMuteElement(state, muted, pendingActions, small, runAction)
+                if (!compact || subtitleOverride != null) {
+                    Spacer(Modifier.width(10.dp))
+                    MovableElement("detail", Modifier.weight(1f)) {
+                        VolumeDetailText(state, muted, subtitleOverride)
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            MovableElement("slider", Modifier.fillMaxWidth()) {
+                VolumeSlider(
+                    value = level,
+                    enabled = state.volume.available,
+                    muted = muted,
+                    onValueChange = onLevelChange,
+                    onValueChangeFinished = onLevelFinished,
+                    modifier = watcher,
+                    sliderHeight = if (small) 30.dp else 48.dp,
+                )
+            }
+            // Sound sources (v0.7.5), only when the agent reports them: an
+            // older agent's card is exactly the shipped one.
+            state.audioDevices?.let { devices ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MovableElement("output", Modifier.weight(1f)) {
+                        SelectorChip(
+                            "Out: ${devices.outputs.firstOrNull { it.current }?.name ?: "—"}",
+                            enabled = devices.outputs.isNotEmpty(),
+                        ) { audioPicker = "output" }
+                    }
+                    MovableElement("input", Modifier.weight(1f)) {
+                        SelectorChip(
+                            "In: ${devices.inputs.firstOrNull { it.current }?.name ?: "—"}",
+                            enabled = devices.inputs.isNotEmpty(),
+                        ) { audioPicker = "input" }
+                    }
+                }
+            }
+        }
+    }
+    audioPicker?.let { kind ->
+        val devices = if (kind == "output") state.audioDevices?.outputs
+        else state.audioDevices?.inputs
+        if (devices != null) {
+            ChoicePicker(
+                title = if (kind == "output") "Sound output" else "Sound input",
+                labels = devices.map { it.name },
+                current = devices.indexOfFirst { it.current },
+                onRefresh = refreshStateNow,
+                onDismiss = { audioPicker = null },
+                onPick = {
+                    setAudioDefault(devices[it].id, kind)
+                    audioPicker = null
+                },
+            )
+        }
     }
 }
 
+/** The speaker itself is the mute switch, with a real tap target. */
+@Composable
+private fun VolumeMuteElement(
+    state: DeckState,
+    muted: Boolean,
+    pendingActions: Set<String>,
+    small: Boolean,
+    runAction: RunAction,
+) {
+    val tokens = LocalDeckTokens.current
+    MovableElement("mute") {
+        Box(
+            Modifier
+                .size(if (small) 32.dp else 40.dp)
+                .clip(RoundedCornerShape(tokens.innerRadius))
+                .background(
+                    if (muted) DeckPink.copy(alpha = 0.18f) else tokens.accent.copy(alpha = 0.18f),
+                )
+                .then(
+                    if (Actions.MUTE_VOLUME in pendingActions) {
+                        Modifier.border(1.5.dp, tokens.accent, RoundedCornerShape(tokens.innerRadius))
+                    } else {
+                        Modifier
+                    },
+                )
+                .semantics {
+                    contentDescription = if (muted) "Unmute PC" else "Mute PC"
+                }
+                .clickable(
+                    enabled = state.volume.available &&
+                        state.isAvailable(Actions.MUTE_VOLUME),
+                ) {
+                    runAction(
+                        Actions.MUTE_VOLUME,
+                        if (muted) "Unmute" else "Mute",
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            DeckIconImage(
+                if (muted) DeckIcon.SPEAKER_MUTED else DeckIcon.SPEAKER,
+                when {
+                    !state.volume.available -> tokens.textMuted
+                    muted -> DeckPink
+                    else -> tokens.accentIcon
+                },
+                Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VolumeDetailText(state: DeckState, muted: Boolean, subtitleOverride: String?) {
+    Text(
+        when {
+            !state.volume.available -> "No output device"
+            subtitleOverride != null -> subtitleOverride
+            // The PC's real output device when it names one; the
+            // muted state already reads above and in the icon.
+            state.volume.deviceName != null -> state.volume.deviceName
+            muted -> "Muted on the PC"
+            else -> "PC speakers"
+        },
+        color = LocalDeckTokens.current.textSoft,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * The System page's CPU tile. It shipped as a second drawing
+ * (small number in the header, "CPU history" title, history line
+ * inside the graph) for the same readings Home showed large, which
+ * read as a different card. Both kinds now draw [CpuCard] whole —
+ * same shared header, fixed-scale graph and
+ * history line, adapting only to the size each saved rectangle
+ * gives it. The kind, rectangle, config and element offsets of a
+ * saved CPU_HISTORY tile are untouched; it is only a wider starting
+ * preset in the catalogue now.
+ */
 @Composable
 fun CpuHistoryCard(
     state: DeckState,
@@ -811,28 +1046,7 @@ fun CpuHistoryCard(
     titleOverride: String? = null,
     subtitleOverride: String? = null,
 ) {
-    val tokens = LocalDeckTokens.current
-    DeckCard(modifier) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            CardLabel(titleOverride ?: "CPU history")
-            Text(
-                "${Format.percent(state.cpuPercent)}%",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        Sparkline(
-            state.cpuHistory,
-            tokens.accent,
-            Modifier.fillMaxWidth().weight(1f).padding(vertical = 5.dp),
-            maxValue = 100.0,
-            // The same fixed scale and 25/50/75 lines as Home.
-            gridlines = true,
-            usageStress = true,
-        )
-        SubText(subtitleOverride ?: "Last ${state.cpuHistory.size} seconds")
-    }
+    CpuCard(state, modifier, titleOverride, subtitleOverride, detailElement = false)
 }
 
 @Composable
@@ -843,25 +1057,33 @@ fun SystemNetworkCard(
     subtitleOverride: String? = null,
 ) {
     val tokens = LocalDeckTokens.current
+    val rateUnit = LocalNetworkRateUnit.current
     DeckCard(modifier) {
         NetworkLabel(state, titleOverride)
         Spacer(Modifier.height(4.dp))
-        Text(
-            Format.megabitsPerSecond(state.network.downBytesPerSecond),
-            color = Color.White,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-        SubText(
-            subtitleOverride
-                ?: "Mb/s down · ${Format.megabitsPerSecond(state.network.upBytesPerSecond)} up",
-        )
-        Sparkline(
-            state.network.historyDownBytesPerSecond,
-            tokens.accent,
-            Modifier.fillMaxWidth().weight(1f).padding(top = 5.dp),
-        )
+        MovableElement("value") {
+            Text(
+                Format.networkRate(state.network.downBytesPerSecond, rateUnit),
+                color = tokens.text,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+        MovableElement("detail") {
+            SubText(
+                subtitleOverride
+                    ?: "${rateUnit.label} down · " +
+                        "${Format.networkRate(state.network.upBytesPerSecond, rateUnit)} up",
+            )
+        }
+        MovableElement("graph", Modifier.fillMaxWidth().weight(1f)) {
+            Sparkline(
+                state.network.historyDownBytesPerSecond,
+                tokens.accent,
+                Modifier.fillMaxSize().padding(top = 5.dp),
+            )
+        }
     }
 }
 
@@ -874,42 +1096,63 @@ fun SystemMemoryCard(
 ) {
     val tokens = LocalDeckTokens.current
     val percent = usedPercent(state.memory.usedBytes, state.memory.totalBytes)
-    val color = tokens.usageColor(usageLevel(percent), DeckGreen)
+    val color = tokens.usageColor(usageLevel(percent), tokens.accent)
     DeckCard(modifier) {
-        CardLabel(titleOverride ?: "Memory")
+        MovableElement("title") { CardLabel(titleOverride ?: "Memory") }
         Spacer(Modifier.weight(0.5f))
-        BigPercent(Format.percent(percent), color)
-        Text(
-            "${Format.bytes(state.memory.usedBytes)} used",
-            color = TextSoft,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-        Spacer(Modifier.weight(1f))
-        MeterBar(
-            Format.fraction(state.memory.usedBytes, state.memory.totalBytes),
-            color,
-            barHeight = 9.dp,
-        )
-        Spacer(Modifier.height(7.dp))
-        if (subtitleOverride != null) {
-            SubText(subtitleOverride)
-        } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        MovableElement("value") { BigPercent(Format.percent(percent)) }
+        MovableElement("detail") {
             Text(
-                "${Format.bytes(availableBytes(state))} available",
-                color = TextMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
-            Text(
-                "${Format.bytes(state.memory.totalBytes)} total",
-                color = TextMuted,
-                fontSize = 11.sp,
+                "${Format.bytes(state.memory.usedBytes)} used",
+                color = tokens.textSoft,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
         }
+        Spacer(Modifier.weight(1f))
+        MovableElement("bar", Modifier.fillMaxWidth()) {
+            MeterBar(
+                Format.fraction(state.memory.usedBytes, state.memory.totalBytes),
+                color,
+                barHeight = 14.dp,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        MovableElement("extra", Modifier.fillMaxWidth()) {
+            if (subtitleOverride != null) {
+                SubText(subtitleOverride)
+            } else {
+                // Two named figures, the second right-aligned, so
+                // the bottom of the tile carries its share instead
+                // of one quiet line under a pool of empty card.
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        CardLabel("Available")
+                        Text(
+                            Format.bytes(availableBytes(state)),
+                            color = tokens.textSoft,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        CardLabel("Total")
+                        Text(
+                            Format.bytes(state.memory.totalBytes),
+                            color = tokens.textSoft,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            textAlign = TextAlign.End,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -919,81 +1162,99 @@ fun StorageCard(
     state: DeckState,
     modifier: Modifier,
     driveCount: Int = 3,
+    /** The used-of-total lines fit whole (util/PanelLogic.kt). */
+    showTotals: Boolean = false,
     titleOverride: String? = null,
     subtitleOverride: String? = null,
 ) {
     val tokens = LocalDeckTokens.current
+    val grown = LocalTileFrame.current?.scale ?: 1f
     val disks = state.disks.take(driveCount)
     DeckCard(modifier) {
-        CardLabel(titleOverride ?: "Storage")
-        if (disks.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                SubText("No fixed drives reported")
-            }
-        }
-        disks.forEach { disk ->
-            val usedBytes = (disk.totalBytes - disk.freeBytes).coerceAtLeast(0L)
-            val percent = usedPercent(usedBytes, disk.totalBytes)
-            // The same warning thresholds as memory, the accent while there is
-            // room: bar and percentage always agree.
-            val color = tokens.usageColor(usageLevel(percent), tokens.accent)
-            // Each drive owns an equal share of the card, centred in it,
-            // so two drives spread out instead of ending halfway down.
-            Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        listOf(disk.name, disk.label).filter { it.isNotBlank() }
-                            .joinToString(" "),
-                        color = TextSoft,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        "${Format.percent(percent)}%",
-                        color = color,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${Format.bytes(disk.freeBytes)} free",
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                    )
+        MovableElement("title") { CardLabel(titleOverride ?: "Storage") }
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+                if (disks.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        UnavailableText("No fixed drives reported")
+                    }
                 }
-                Spacer(Modifier.height(5.dp))
-                MeterBar(
-                    Format.fraction(usedBytes, disk.totalBytes),
-                    color,
-                    barHeight = 8.dp,
-                )
-                // The protocol already carries the real total; with three
-                // drives the extra line would crowd a short phone, so it
-                // is the one thing that gives way.
-                if (disks.size <= 2) {
-                    Spacer(Modifier.height(4.dp))
-                    SubText(
-                        "${Format.bytes(usedBytes)} used of " +
-                            Format.bytes(disk.totalBytes),
-                    )
+                disks.forEachIndexed { slot, disk ->
+                    val usedBytes = (disk.totalBytes - disk.freeBytes).coerceAtLeast(0L)
+                    val percent = usedPercent(usedBytes, disk.totalBytes)
+                    // The same warning thresholds as memory, the accent while there is
+                    // room: bar and percentage always agree.
+                    val color = tokens.usageColor(usageLevel(percent), tokens.accent)
+                    // Each drive owns an equal share of the card, centred in it,
+                    // so two drives spread out instead of ending halfway down.
+                    SlotElement(
+                        if (slot < 4) "row${slot + 1}" else null,
+                        Modifier.weight(1f).fillMaxWidth(),
+                    ) {
+                    Column(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                listOf(disk.name, disk.label).filter { it.isNotBlank() }
+                                    .joinToString(" "),
+                                color = tokens.textSoft,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            // Percent and free as one right-hand
+                            // group with a small fixed gap: the percent
+                            // ends its slot, the free figure starts
+                            // right after it at its natural width, so
+                            // no fixed column can strand them apart.
+                            Text(
+                                "${Format.percent(percent)}%",
+                                color = color,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(34.dp * grown),
+                            )
+                            Spacer(Modifier.width(6.dp * grown))
+                            Text(
+                                "${Format.bytes(disk.freeBytes)} free",
+                                color = tokens.textMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        MeterBar(
+                            Format.fraction(usedBytes, disk.totalBytes),
+                            color,
+                            barHeight = 6.dp,
+                        )
+                        // The real total only where the fit says the
+                        // whole line stands clear of the next row.
+                        if (showTotals) {
+                            Spacer(Modifier.height(4.dp))
+                            SubText(
+                                "${Format.bytes(usedBytes)} used of " +
+                                    Format.bytes(disk.totalBytes),
+                            )
+                        }
+                    }
+                    }
                 }
-            }
-        }
-        subtitleOverride?.let { SubText(it) }
-        if (state.disks.size > disks.size) {
-            // What fits is shown; the rest are counted, not hidden.
-            SubText("+${state.disks.size - disks.size} more")
+                shownTileSubtitle(subtitleOverride)?.let { MovableElement("subtitle") { SubText(it) } }
+                if (state.disks.size > disks.size) {
+                    // What fits is shown; the rest are counted, not hidden.
+                    MovableElement("more") {
+                        SubText("+${state.disks.size - disks.size} more")
+                    }
+                }
         }
     }
 }
@@ -1010,100 +1271,149 @@ fun ProcessesCard(
     subtitleOverride: String? = null,
 ) {
     val tokens = LocalDeckTokens.current
+    val rateUnit = LocalNetworkRateUnit.current
     // Held to what this report can show: an older agent has no RAM
-    // ranking, so there is no RAM option and no re-sorted CPU list
-    // pretending to be one. The choice itself is stored the moment it
-    // is tapped (see App.kt), apart from the settings draft.
+    // ranking and a PC that cannot rank GPU use sends none, so those
+    // options simply are not there and no re-sorted CPU list pretends
+    // to be one. Only the showing falls back — the stored choice is
+    // the panel's and is never rewritten here, so a GPU choice is
+    // still the choice when the ranking comes back. The choice itself
+    // is stored the moment it is tapped (see App.kt), apart from the
+    // settings draft.
     val sorts = availableProcessSorts(state.processRankings)
     val sort = effectiveProcessSort(requestedSort, state.processRankings)
     val processes = processesForSort(state.processes, state.processRankings, sort).take(rowCount)
+    val grown = LocalTileFrame.current?.scale ?: 1f
     DeckCard(modifier) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CardLabel(titleOverride ?: "Top processes")
-            if (sorts.size > 1) {
-                // In the card's existing header, small enough that the
-                // rows keep the height the dots gave back. A tap here
-                // is a tap, not a drag, so the pager is never in play.
-                Row(
-                    Modifier
-                        .clip(CircleShape)
-                        .background(Color(0x14FFFFFF))
-                        .padding(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    sorts.forEach { option ->
-                        val selected = option == sort
-                        Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .background(if (selected) tokens.accent else Color.Transparent)
-                                .semantics {
-                                    contentDescription =
-                                        "Sort processes by ${option.name}"
-                                }
-                                .clickable { onSortChange(option) }
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                option.name,
-                                color = if (selected) tokens.onAccent else TextMuted,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
+            MovableElement("title", Modifier.weight(1f)) {
+                CardLabel(titleOverride ?: "Top processes")
+            }
+            MovableElement("sort") {
+                if (sorts.size > 1) {
+                    // In the card's existing header, small enough that the
+                    // rows keep the height the dots gave back. A tap here
+                    // is a tap, not a drag, so the pager is never in play.
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.text.copy(alpha = 0.08f))
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        sorts.forEach { option ->
+                            val selected = option == sort
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) tokens.accent else Color.Transparent)
+                                    .semantics {
+                                        contentDescription =
+                                            "Sort processes by " +
+                                                if (option == ProcessSort.NETWORK) {
+                                                    "network"
+                                                } else {
+                                                    option.name
+                                                }
+                                    }
+                                    .clickable { onSortChange(option) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    processSortLabel(option),
+                                    color = if (selected) tokens.onAccent else tokens.textMuted,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        if (processes.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                SubText("Nothing reported yet")
-            }
-        }
-        processes.forEach { process ->
-            // Weighted rows use the whole card whether the PC reports
-            // five processes or two. The metric ranked by leads, in
-            // white; the other follows quietly.
-            val cpu = formatProcessCpu(process.cpuPercent)
-            val ram = Format.bytes(process.memoryBytes)
-            Row(
-                Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    friendlyProcessName(process.name),
-                    color = TextSoft,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    if (sort == ProcessSort.RAM) ram else cpu,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-                if (showSecondary) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    if (sort == ProcessSort.RAM) cpu else ram,
-                    color = TextMuted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+                if (processes.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        UnavailableText("Nothing reported yet")
+                    }
                 }
-            }
+                processes.forEachIndexed { slot, process ->
+                    // Weighted rows use the whole card whether the PC reports
+                    // five processes or two. The metric ranked by leads, in
+                    // white; the other follows quietly.
+                    val cpu = formatProcessCpu(process.cpuPercent)
+                    val ram = Format.bytes(process.memoryBytes)
+                    // A ranked row whose own figure did not arrive says so;
+                    // it is never dressed up as 0%.
+                    val gpu = process.gpuPercent?.let(::formatProcessCpu) ?: "—"
+                    val network = formatProcessNetwork(
+                        process.networkDownBytesPerSecond,
+                        process.networkUpBytesPerSecond,
+                        rateUnit,
+                    )
+                    SlotElement(
+                        if (slot < 6) "row${slot + 1}" else null,
+                        Modifier.weight(1f).fillMaxWidth(),
+                    ) {
+                    Row(
+                        Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            friendlyProcessName(process.name),
+                            color = tokens.textSoft,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            when (sort) {
+                                ProcessSort.CPU -> cpu
+                                ProcessSort.RAM -> ram
+                                ProcessSort.GPU -> gpu
+                                ProcessSort.NETWORK -> network
+                            },
+                            color = tokens.text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            textAlign = TextAlign.End,
+                            // A column, not a ragged edge; network's
+                            // two figures keep their natural width.
+                            modifier = if (sort == ProcessSort.NETWORK) {
+                                Modifier
+                            } else {
+                                Modifier.width(58.dp * grown)
+                            },
+                        )
+                        // Network already carries two figures; a third
+                        // would only squeeze the app's name away.
+                        if (showSecondary && sort != ProcessSort.NETWORK) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            // RAM beside a percentage either way: two bare
+                            // percentages on one row would name neither.
+                            if (sort == ProcessSort.RAM) cpu else ram,
+                            color = tokens.textMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(58.dp * grown),
+                        )
+                        }
+                    }
+                    }
+                }
+                shownTileSubtitle(subtitleOverride)?.let { MovableElement("subtitle") { SubText(it) } }
         }
-        subtitleOverride?.let { SubText(it) }
     }
 }
 
@@ -1123,88 +1433,121 @@ fun LaunchTile(
     subtitle: String,
     icon: DeckIcon,
     logo: ImageBitmap? = null,
+    iconThemed: Boolean = true,
     enabled: Boolean,
     pending: Boolean,
     highlighted: Boolean,
     modifier: Modifier,
     onDisabledClick: (() -> Unit)? = null,
+    /** Running/active accent highlight, apart from the muted pink. */
+    running: Boolean = false,
+    /** A state line a short tile must keep, like a Focus assist mode. */
+    alwaysSubtitle: Boolean = false,
+    /** The PC says a screen recording is really running: red, not accent. */
+    recording: Boolean = false,
     onClick: () -> Unit,
 ) {
     val tokens = LocalDeckTokens.current
+    val live = if (recording) DeckRed else tokens.accent
     BoxWithConstraints(modifier) {
         // A short tile keeps its icon and name and gives up the
         // subtitle first; a tall one earns the shipped drawing.
-        val compact = maxHeight < 120.dp
+        val compact = maxHeight < 120.dp && !LocalStaticEditorPreview.current &&
+            !alwaysSubtitle
+        val iconSize = (maxHeight * 0.34f).coerceIn(38.dp, 150.dp)
         Column(
             Modifier
                 .fillMaxSize()
                 .alpha(if (enabled) 1f else 0.35f)
                 .clip(RoundedCornerShape(tokens.cardRadius))
-                .background(
+                .background(tokens.card)
+                .then(
                     when {
-                        highlighted -> Color(0xFF221319)
-                        pending -> tokens.accentContainer
-                        else -> tokens.card
+                        // Soft tint over the charcoal, and a ring only
+                        // while something is live, pending or muted.
+                        highlighted -> Modifier.background(DeckPink.copy(alpha = 0.13f))
+                        pending || running -> Modifier.background(live.copy(alpha = 0.15f))
+                        else -> Modifier
                     },
                 )
-                .border(
-                    1.dp,
-                    when {
-                        highlighted -> DeckPink.copy(alpha = 0.65f)
-                        pending -> tokens.accent
-                        else -> tokens.cardBorder
+                .then(
+                    if (highlighted || pending || running) {
+                        Modifier.border(
+                            1.5.dp,
+                            (if (highlighted) DeckPink else live).copy(alpha = 0.85f),
+                            RoundedCornerShape(tokens.cardRadius),
+                        )
+                    } else {
+                        Modifier
                     },
-                    RoundedCornerShape(tokens.cardRadius),
                 )
                 .semantics { contentDescription = "$title. $subtitle" }
                 .clickable(
-                    enabled = enabled || onDisabledClick != null,
+                    // Arranging elements never runs the tile, not even
+                    // from the card between them.
+                    enabled = LocalElementEdit.current == null &&
+                        (enabled || onDisabledClick != null),
                     onClick = { if (enabled) onClick() else onDisabledClick?.invoke() },
                 )
                 .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Box(
-                Modifier
-                    .size(if (compact) 42.dp else 56.dp)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(
-                        when {
-                            // A real logo brings its own colours, and a
-                            // transparent one sits on the card itself.
-                            logo != null -> Color.Transparent
-                            highlighted -> DeckPink.copy(alpha = 0.18f)
-                            else -> tokens.accent.copy(alpha = 0.18f)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (logo != null) {
-                    Image(
-                        logo,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    DeckIconImage(
-                        icon,
-                        if (highlighted) DeckPink else tokens.accentIcon,
-                        Modifier.size(if (compact) 25.dp else 33.dp),
-                    )
+            MovableElement("icon") {
+                Box(
+                    Modifier
+                        .size(iconSize)
+                        .clip(RoundedCornerShape(iconSize * 0.30f))
+                        .background(
+                            when {
+                                // A real logo brings its own colours, and a
+                                // transparent one sits on the card itself.
+                                logo != null -> tokens.surfaceMuted
+                                highlighted -> DeckPink.copy(alpha = 0.18f)
+                                recording -> DeckRed.copy(alpha = 0.20f)
+                                else -> tokens.accent.copy(alpha = 0.16f)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (logo != null) {
+                        ExternalIcon(logo, iconThemed, Modifier.fillMaxSize())
+                    } else {
+                        DeckIconImage(
+                            icon,
+                            when {
+                                highlighted -> DeckPink
+                                recording -> DeckRed
+                                else -> tokens.accentIcon
+                            },
+                            Modifier.fillMaxSize(0.59f),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(if (compact) 5.dp else 9.dp))
-            Text(
-                title,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            MovableElement("title") {
+                Text(
+                    title,
+                    color = tokens.text,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!compact) MovableElement("subtitle") { SubText(subtitle) }
+        }
+        if (running) {
+            // The status dot: running at a glance, red while recording.
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(live),
             )
-            if (!compact) SubText(subtitle)
         }
     }
 }
@@ -1267,6 +1610,7 @@ fun ConfirmControlDialog(actionId: String, onDismiss: () -> Unit, onConfirm: () 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = tokens.dialog,
+        shape = RoundedCornerShape(12.dp),
         title = { Text(title, color = Color.White, fontWeight = FontWeight.Bold) },
         text = { Text(body, color = TextMuted) },
         confirmButton = {

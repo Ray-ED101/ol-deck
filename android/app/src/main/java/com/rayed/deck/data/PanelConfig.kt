@@ -13,6 +13,8 @@ import com.rayed.deck.util.formatHexColour
 import com.rayed.deck.util.isValidFirstName
 import com.rayed.deck.util.parseHexColour
 import com.rayed.deck.util.sanitizePanelSettings
+import com.rayed.deck.util.validExtraPages
+import com.rayed.deck.util.validPageStructure
 import com.rayed.deck.util.validPageLayout
 import org.json.JSONArray
 import org.json.JSONException
@@ -54,7 +56,27 @@ data class PanelConfig(
     val name: String,
     val layout: PanelLayouts,
     val settings: PanelSettings,
+    /**
+     * The phone's actual landscape panel viewport, reported by the
+     * phone so the PC editor's canvas is the phone's real shape rather
+     * than a guess. Absent until the phone has measured itself, and
+     * preserved by the PC when it saves an edited document.
+     */
+    val phone: PhoneDimensions? = null,
 )
+
+/** One phone viewport in pixels, with the density those pixels are at. */
+data class PhoneDimensions(val widthPx: Int, val heightPx: Int, val densityDpi: Int)
+
+/**
+ * A viewport worth believing, or null: the shared bounds, both sides.
+ * An invalid stored or synced phone object is absent, never a refused
+ * document — the panel is the panel whatever a canvas guessed.
+ */
+fun cleanPhoneDimensions(raw: PhoneDimensions?): PhoneDimensions? = raw?.takeIf {
+    it.widthPx in 320..6_000 && it.heightPx in 320..6_000 &&
+        it.densityDpi in 72..900
+}
 
 /** The revision last synced with one PC, and the document's hash there. */
 data class SyncMark(val revision: Long = 0L, val hash: String? = null)
@@ -81,7 +103,7 @@ const val PANEL_CONFIG_VERSION = 1
 /**
  * The shared payload cap, both ways. It is a safety bound, never a
  * placement limit anyone can reach: it sits above the largest body a
- * valid config can make — three pages of eighteen minimum tiles
+ * valid config can make — eight pages of eighteen minimum tiles (v0.7.5 raised it from 256KiB)
  * (the physical most, util/PanelLayout.kt) with 64-unit ids and every
  * text field at its limit in three-byte UTF-8, a synced document and
  * a pending one in the same answer, and that answer again with the
@@ -89,7 +111,7 @@ const val PANEL_CONFIG_VERSION = 1
  * unicode escape. TilePlacementTests builds that document and
  * measures all three bodies; an ordinary document is far smaller.
  */
-const val MAX_PANEL_CONFIG_BYTES = 256 * 1_024
+const val MAX_PANEL_CONFIG_BYTES = 1_024 * 1_024
 
 /**
  * [config] as both sides would store it: the name trimmed, the layout
@@ -110,8 +132,22 @@ fun canonicalPanelConfig(config: PanelConfig): PanelConfig = PanelConfig(
             ?: config.layout.home,
         controls = validPageLayout(config.layout.controls.tiles)
             ?: config.layout.controls,
-    ),
-    settings = sanitizePanelSettings(config.settings),
+        extraPages = validExtraPages(config.layout.extraPages)
+            ?: config.layout.extraPages,
+        deletedCorePages = config.layout.deletedCorePages,
+        corePageNames = config.layout.corePageNames,
+    ).let { validPageStructure(it) ?: it },
+    settings = sanitizePanelSettings(config.settings).let { safe ->
+        // A start page that no longer exists is cleared, not synced.
+        if (safe.startPageId != null &&
+            config.layout.extraPages.none { it.id == safe.startPageId }
+        ) {
+            safe.copy(startPageId = null)
+        } else {
+            safe
+        }
+    },
+    phone = cleanPhoneDimensions(config.phone),
 )
 
 fun encodePanelConfig(config: PanelConfig): JSONObject {
@@ -120,6 +156,17 @@ fun encodePanelConfig(config: PanelConfig): JSONObject {
     return JSONObject()
         .put("version", PANEL_CONFIG_VERSION)
         .put("name", safe.name)
+        .apply {
+            safe.phone?.let { phone ->
+                put(
+                    "phone",
+                    JSONObject()
+                        .put("widthPx", phone.widthPx)
+                        .put("heightPx", phone.heightPx)
+                        .put("densityDpi", phone.densityDpi),
+                )
+            }
+        }
         .put("layout", encodePanelLayoutsJson(safe.layout))
         .put(
             "settings",
@@ -147,7 +194,11 @@ fun encodePanelConfig(config: PanelConfig): JSONObject {
                 .put("showClockDate", settings.showClockDate)
                 .put("showGitHubCi", settings.showGitHubCi)
                 .put("warningColour", formatHexColour(settings.warningColour))
-                .put("criticalColour", formatHexColour(settings.criticalColour)),
+                .put("criticalColour", formatHexColour(settings.criticalColour))
+                .put("pageCycleEnabled", settings.pageCycleEnabled)
+                .apply {
+                    settings.startPageId?.let { put("startPageId", it) }
+                },
         )
 }
 
@@ -160,7 +211,26 @@ fun decodePanelConfig(root: JSONObject): PanelConfig? {
         ?: return null
     val settings = root.optJSONObject("settings")?.let(::decodePanelSettings)
         ?: return null
-    return PanelConfig(name, layout, settings)
+    // The phone object alone may be unusable without costing the
+    // document: absent, not an object, or numbers outside the shared
+    // bounds are all simply no measured phone yet.
+    val phone = root.optJSONObject("phone")?.let { raw ->
+        val width = raw.longOrNull("widthPx")
+        val height = raw.longOrNull("heightPx")
+        val density = raw.longOrNull("densityDpi")
+        if (width == null || height == null || density == null) {
+            null
+        } else {
+            cleanPhoneDimensions(
+                PhoneDimensions(
+                    width.coerceIn(-1L, 100_000L).toInt(),
+                    height.coerceIn(-1L, 100_000L).toInt(),
+                    density.coerceIn(-1L, 100_000L).toInt(),
+                ),
+            )
+        }
+    }
+    return PanelConfig(name, layout, settings, phone)
 }
 
 private fun decodePanelSettings(root: JSONObject): PanelSettings? {
@@ -173,6 +243,14 @@ private fun decodePanelSettings(root: JSONObject): PanelSettings? {
         custom == null || custom == JSONObject.NULL -> null
         custom is String -> parseHexColour(custom) ?: return null
         else -> return null
+    }
+    // Page cycle arrived later: absent is an old document and keeps
+    // the cycling it was written under; present it is a real bool or
+    // the document is refused whole, like every other bool here.
+    val pageCycleEnabled = if (!root.has("pageCycleEnabled")) {
+        true
+    } else {
+        root.booleanOrNull("pageCycleEnabled") ?: return null
     }
     return sanitizePanelSettings(
         PanelSettings(
@@ -191,6 +269,8 @@ private fun decodePanelSettings(root: JSONObject): PanelSettings? {
                 ?: return null,
             textSize = root.choiceOrNull("textSize", PanelTextSize.entries) ?: return null,
             startPage = root.choiceOrNull("startPage", PanelPage.entries) ?: return null,
+            // Optional; an unusable shape is dropped by sanitising.
+            startPageId = root.opt("startPageId") as? String,
             showHeaderBattery = root.booleanOrNull("showHeaderBattery") ?: return null,
             showHeaderPcName = root.booleanOrNull("showHeaderPcName") ?: return null,
             showHeaderConnection = root.booleanOrNull("showHeaderConnection")
@@ -205,6 +285,7 @@ private fun decodePanelSettings(root: JSONObject): PanelSettings? {
                 ?: return null,
             criticalColour = parseHexColour(root.opt("criticalColour") as? String)
                 ?: return null,
+            pageCycleEnabled = pageCycleEnabled,
         ),
     )
 }

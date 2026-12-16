@@ -112,11 +112,34 @@ fun friendlyProcessName(raw: String): String {
 
 /**
  * What the top-processes card can rank by. Only metrics the PC really
- * ranks are here: a later metric joins this list when the agent can
- * report it honestly, and until then the card offers nothing it
- * cannot show.
+ * ranks are here: GPU joined when a v0.7 agent could report it
+ * honestly, and the card still offers nothing a given report cannot
+ * show. The stored name is the whole persistence, so a sort saved by
+ * an older panel reads exactly as it did.
  */
-enum class ProcessSort { CPU, RAM }
+enum class ProcessSort { CPU, RAM, GPU, NETWORK }
+
+/** A sort chip's short name; the card's header has rows to protect. */
+fun processSortLabel(sort: ProcessSort): String = when (sort) {
+    ProcessSort.NETWORK -> "NET"
+    else -> sort.name
+}
+
+/**
+ * One app's network rates, in the connection's own unit: both
+ * directions where the PC measured them, an honest dash for a
+ * direction it did not, and one dash whole when it measured neither.
+ */
+fun formatProcessNetwork(
+    downBytesPerSecond: Double?,
+    upBytesPerSecond: Double?,
+    unit: NetworkRateUnit = NetworkRateUnit.MEGABITS,
+): String {
+    if (downBytesPerSecond == null && upBytesPerSecond == null) return "—"
+    fun rate(value: Double?): String =
+        value?.let { Format.networkRate(it, unit) } ?: "—"
+    return "↓${rate(downBytesPerSecond)} ↑${rate(upBytesPerSecond)} ${unit.label}"
+}
 
 /** A stored sort made safe; anything unrecognised is the shipped CPU. */
 fun processSortFromStored(stored: String?): ProcessSort =
@@ -127,17 +150,33 @@ fun processSortFromStored(stored: String?): ProcessSort =
  * agent) there is no RAM option at all, rather than a CPU list
  * re-sorted on the phone pretending to be the PC's top memory.
  */
-fun availableProcessSorts(rankings: ProcessRankings?): List<ProcessSort> =
-    if (rankings == null) listOf(ProcessSort.CPU) else ProcessSort.entries
+fun availableProcessSorts(rankings: ProcessRankings?): List<ProcessSort> {
+    if (rankings == null) return listOf(ProcessSort.CPU)
+    // Null is a PC that cannot rank that metric — GPU without a
+    // driver reading, network without an admin agent's ETW; an
+    // empty list is one that can, with nothing using it, and keeps
+    // its option. Each stands on its own report.
+    return listOf(ProcessSort.CPU, ProcessSort.RAM) +
+        listOfNotNull(
+            ProcessSort.GPU.takeIf { rankings.gpu != null },
+            ProcessSort.NETWORK.takeIf { rankings.network != null },
+        )
+}
 
-/** The chosen sort, held to what this report can really show. */
+/**
+ * The chosen sort, held to what this report can really show. Only
+ * the showing falls back: the stored choice is the caller's and is
+ * never rewritten here, so a GPU choice whose ranking vanishes for
+ * a poll — or until the agent is updated again — is still the
+ * choice when the ranking comes back.
+ */
 fun effectiveProcessSort(requested: ProcessSort, rankings: ProcessRankings?): ProcessSort =
     if (requested in availableProcessSorts(rankings)) requested else ProcessSort.CPU
 
 /**
  * The processes for one sort, in the PC's own ranking. CPU falls back
- * to the plain process list every agent sends; RAM exists only when
- * the agent ranked it.
+ * to the plain process list every agent sends; RAM and GPU exist
+ * only when the agent ranked them.
  */
 fun processesForSort(
     processes: List<ProcessState>,
@@ -146,4 +185,6 @@ fun processesForSort(
 ): List<ProcessState> = when (effectiveProcessSort(sort, rankings)) {
     ProcessSort.CPU -> rankings?.cpu ?: processes
     ProcessSort.RAM -> rankings?.ram.orEmpty()
+    ProcessSort.GPU -> rankings?.gpu.orEmpty()
+    ProcessSort.NETWORK -> rankings?.network.orEmpty()
 }

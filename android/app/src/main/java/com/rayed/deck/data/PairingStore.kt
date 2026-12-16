@@ -14,6 +14,7 @@ import com.rayed.deck.util.DEFAULT_IDLE_DIM_MINUTES
 import com.rayed.deck.util.DEFAULT_WARNING_ARGB
 import com.rayed.deck.util.DeckThemeChoice
 import com.rayed.deck.util.IdleDimLevel
+import com.rayed.deck.util.NetworkRateUnit
 import com.rayed.deck.util.PanelLayouts
 import com.rayed.deck.util.PanelPage
 import com.rayed.deck.util.PanelTextSize
@@ -23,6 +24,7 @@ import com.rayed.deck.util.defaultPanelLayouts
 import com.rayed.deck.util.formatHexColour
 import com.rayed.deck.util.isValidFirstName
 import com.rayed.deck.util.parseHexColour
+import com.rayed.deck.util.networkRateUnitFromStored
 import com.rayed.deck.util.processSortFromStored
 import com.rayed.deck.util.sanitizePanelSettings
 import com.rayed.deck.util.storedChoice
@@ -146,6 +148,7 @@ class PairingStore(context: Context) {
                 PanelPage.entries,
                 PanelPage.HOME,
             ),
+            startPageId = settingsPrefs.getString(KEY_START_PAGE_ID, null),
             showHeaderBattery = settingsPrefs.getBoolean(KEY_HEADER_BATTERY, true),
             showHeaderPcName = settingsPrefs.getBoolean(KEY_HEADER_PC, true),
             showHeaderConnection = settingsPrefs.getBoolean(KEY_HEADER_CONNECTION, true),
@@ -171,6 +174,8 @@ class PairingStore(context: Context) {
                 settingsPrefs.getString(KEY_CRITICAL_COLOUR, null),
                 DEFAULT_CRITICAL_ARGB,
             ),
+            // Absent before the choice existed: pages cycled, and do.
+            pageCycleEnabled = settingsPrefs.getBoolean(KEY_PAGE_CYCLE, true),
         ),
     )
 
@@ -202,6 +207,7 @@ class PairingStore(context: Context) {
         .putBoolean(KEY_GITHUB_CI_SHOWN, safe.showGitHubCi)
         .putString(KEY_WARNING_COLOUR, formatHexColour(safe.warningColour))
         .putString(KEY_CRITICAL_COLOUR, formatHexColour(safe.criticalColour))
+        .putBoolean(KEY_PAGE_CYCLE, safe.pageCycleEnabled)
         .also {
             // Absent is no custom accent; a preset pick removes the
             // key rather than storing a colour nobody chose.
@@ -211,6 +217,9 @@ class PairingStore(context: Context) {
             } else {
                 it.putString(KEY_CUSTOM_ACCENT, formatHexColour(custom))
             }
+            val startId = safe.startPageId
+            if (startId == null) it.remove(KEY_START_PAGE_ID)
+            else it.putString(KEY_START_PAGE_ID, startId)
         }
 
     /**
@@ -286,6 +295,15 @@ class PairingStore(context: Context) {
         settingsPrefs.edit().putString(KEY_PROCESS_SORT, sort.name).apply()
     }
 
+    // Local to this phone, like the process sort: never in the synced
+    // panel config, so an agent that has never heard of it is fine.
+    fun networkRateUnit(): NetworkRateUnit =
+        networkRateUnitFromStored(settingsPrefs.getString(KEY_NETWORK_RATE_UNIT, null))
+
+    fun saveNetworkRateUnit(unit: NetworkRateUnit) {
+        settingsPrefs.edit().putString(KEY_NETWORK_RATE_UNIT, unit.name).apply()
+    }
+
     private fun storedIds(key: String): List<String> =
         settingsPrefs.getString(key, null)
             ?.split(",")?.filter { it.isNotBlank() }.orEmpty()
@@ -310,6 +328,7 @@ class PairingStore(context: Context) {
         const val KEY_CONTROLS = "controlIds"
         const val KEY_HOME_SHORTCUTS = "homeShortcutIds"
         const val KEY_PROCESS_SORT = "processSort"
+        const val KEY_NETWORK_RATE_UNIT = "networkRateUnit"
         const val KEY_LAYOUT = "panelLayoutV1"
         const val KEY_GITHUB_REPO = "githubRepo"
         const val KEY_ACCENT = "accentColour"
@@ -317,6 +336,7 @@ class PairingStore(context: Context) {
         const val KEY_CORNERS = "cardCorners"
         const val KEY_TEXT_SIZE = "panelTextSize"
         const val KEY_START_PAGE = "startPage"
+        const val KEY_START_PAGE_ID = "startPageId"
         const val KEY_HEADER_BATTERY = "showHeaderBattery"
         const val KEY_HEADER_PC = "showHeaderPcName"
         const val KEY_HEADER_CONNECTION = "showHeaderConnection"
@@ -326,6 +346,7 @@ class PairingStore(context: Context) {
         const val KEY_GITHUB_CI_SHOWN = "showGitHubCi"
         const val KEY_WARNING_COLOUR = "warningColour"
         const val KEY_CRITICAL_COLOUR = "criticalColour"
+        const val KEY_PAGE_CYCLE = "pageCycleEnabled"
         const val KEY_CUSTOM_ACCENT = "customAccent"
         const val KEY_SYNC_URL = "panelConfigSyncUrl"
         const val KEY_SYNC_REVISION = "panelConfigSyncRevision"

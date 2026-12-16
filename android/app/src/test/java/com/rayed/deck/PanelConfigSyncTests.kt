@@ -124,7 +124,7 @@ class PanelConfigSyncTests {
                 "cardCorners", "textSize", "startPage", "showHeaderBattery",
                 "showHeaderPcName", "showHeaderConnection", "idleDimLevel",
                 "alertThreshold", "showClockDate", "showGitHubCi", "warningColour",
-                "criticalColour",
+                "criticalColour", "pageCycleEnabled",
             ),
             settings.keys().asSequence().toSet(),
         )

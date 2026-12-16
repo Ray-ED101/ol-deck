@@ -6,11 +6,18 @@ import com.rayed.deck.data.RemotePanelConfig
 import com.rayed.deck.data.encodePanelConfig
 import com.rayed.deck.data.parsePanelConfigRevision
 import com.rayed.deck.data.parseRemotePanelConfig
+import com.rayed.deck.model.ActionResult
+import com.rayed.deck.model.Actions
+import com.rayed.deck.model.AppVolumeUpdate
+import com.rayed.deck.model.PcAppToggleResult
+import com.rayed.deck.model.WindowsControlResult
 import com.rayed.deck.model.DeckState
 import com.rayed.deck.model.PcApp
 import com.rayed.deck.model.PcCommand
+import com.rayed.deck.model.WindowsControls
 import com.rayed.deck.util.isCommandId
 import com.rayed.deck.util.isPcAppId
+import com.rayed.deck.util.isTileLogoId
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -70,13 +77,48 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
     fun state(token: String): DeckState =
         JsonParsing.parseState(request("GET", "/api/v1/state", token, null))
 
-    /** Fixed ids only; the agent rejects anything outside its allowlist. */
-    fun action(token: String, actionId: String): String =
-        JsonParsing.parseMessage(request("POST", "/api/v1/actions/$actionId", token, null))
+    /**
+     * Fixed ids only; the agent rejects anything outside its allowlist.
+     * An app action toggles on a current agent, and a graceful close
+     * waits a bounded moment for the app, so those get a longer read
+     * than a media key — a sleeping PC still answers for neither.
+     */
+    fun action(token: String, actionId: String): ActionResult =
+        JsonParsing.parseActionResult(
+            request(
+                "POST", "/api/v1/actions/$actionId", token, null,
+                readTimeoutMs = if (actionId in Actions.appIds) {
+                    APP_TOGGLE_TIMEOUT_MS
+                } else {
+                    DEFAULT_TIMEOUT_MS
+                },
+            ),
+        )
 
     fun setVolume(token: String, level: Int) {
         val body = JSONObject().put("level", level.coerceIn(0, 100)).toString()
         request("POST", "/api/v1/volume", token, body)
+    }
+
+    /**
+     * One app's volume or mute, by the opaque session id state
+     * issued and nothing else: no app name, no path, nothing the
+     * phone could turn into a different app. At least one of the two
+     * is always sent (see [appVolumeBody]). A 404 is a session that
+     * has ended since the last poll, and the caller refreshes rather
+     * than keeping a slider for an app that is gone.
+     */
+    fun setAppVolume(
+        token: String,
+        sessionId: String,
+        level: Int? = null,
+        muted: Boolean? = null,
+    ): AppVolumeUpdate {
+        val id = JsonParsing.opaqueId(sessionId)
+            ?: throw AgentException("That app audio session is not one this phone will use.")
+        return JsonParsing.parseAppVolumeUpdate(
+            request("POST", "/api/v1/app-volume", token, appVolumeBody(id, level, muted)),
+        )
     }
 
     /**
@@ -122,6 +164,25 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
         }
         return JsonParsing.parseMessage(
             request("POST", "/api/v1/custom-apps/$appId/launch", token, null),
+        )
+    }
+
+    /**
+     * One PC app opened, or gracefully closed, by opaque id and no
+     * body (v0.7.7). A refused or unfinished close is the agent's 409
+     * or ok=false, in its own words, with the app still running; never
+     * a force-kill from here. An older agent has no such route (404 or
+     * 405), which the caller degrades to the open-only launch above.
+     */
+    fun togglePcApp(token: String, appId: String): PcAppToggleResult {
+        if (!isPcAppId(appId)) {
+            throw AgentException("That PC app tile is not one this phone will use.")
+        }
+        return JsonParsing.parsePcAppToggle(
+            request(
+                "POST", "/api/v1/custom-apps/$appId/toggle", token, null,
+                readTimeoutMs = APP_TOGGLE_TIMEOUT_MS,
+            ),
         )
     }
 
@@ -191,6 +252,69 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
         request("POST", "/api/v1/panel-config/ack", token, body, MAX_PANEL_CONFIG_BYTES)
     }
 
+    /** Display brightness by opaque id; returns the PC's readback. */
+    fun setBrightness(token: String, id: String, level: Int): Pair<String, Int> {
+        if (!isPcAppId(id)) throw AgentException("That display is not one this phone will use.")
+        return JsonParsing.parseBrightnessUpdate(
+            request("POST", "/api/v1/brightness", token, brightnessBody(id, level)),
+        )
+    }
+
+    /**
+     * One pinned taskbar app opened, or gracefully closed, by opaque
+     * id and no body. A 409 (still running) carries the agent's words
+     * through the ordinary error path; never a force-kill from here.
+     */
+    fun toggleTaskbar(token: String, id: String): Triple<Boolean, Boolean, String> {
+        if (!isPcAppId(id)) throw AgentException("That taskbar tile is not one this phone will use.")
+        return JsonParsing.parseTaskbarToggle(
+            request(
+                "POST", "/api/v1/taskbar/$id/toggle", token, null,
+                readTimeoutMs = APP_TOGGLE_TIMEOUT_MS,
+            ),
+        )
+    }
+
+    /** A taskbar app's PNG icon, capped and sniffed like a PC app's. */
+    fun taskbarIcon(token: String, id: String): ByteArray {
+        if (!isPcAppId(id)) throw AgentException("That taskbar tile is not one this phone will use.")
+        val bytes = binary(
+            "/api/v1/taskbar/$id/icon", token, "image/png", MAX_PC_APP_ICON_BYTES,
+            "The PC sent a logo this phone will not use.",
+        )
+        if (!isPng(bytes)) throw AgentException("The PC sent a logo this phone will not use.")
+        return bytes
+    }
+
+    /**
+     * One of the nine fixed controls; the id is checked before the
+     * URL. A VPN dial is the one change Windows can take a while over,
+     * so it alone gets a long read — the tile stays pending, and no
+     * second tap can start a second dial behind it.
+     */
+    fun runWindowsControl(token: String, id: String): WindowsControlResult {
+        val control = WindowsControls.byId(id)
+            ?: throw AgentException("That Windows control is not one this phone will use.")
+        return JsonParsing.parseWindowsControlResult(
+            request(
+                "POST", "/api/v1/windows-control/${control.id}/run", token, null,
+                readTimeoutMs = if (control.id == "vpn") {
+                    VPN_TOGGLE_TIMEOUT_MS
+                } else {
+                    APP_TOGGLE_TIMEOUT_MS
+                },
+            ),
+        )
+    }
+
+    /** The default output or input, by opaque device id only. */
+    fun setAudioDefault(token: String, id: String, kind: String) {
+        if (!isPcAppId(id) || (kind != "output" && kind != "input")) {
+            throw AgentException("That audio device is not one this phone will use.")
+        }
+        request("POST", "/api/v1/audio-default", token, audioDefaultBody(id, kind))
+    }
+
     fun unpair(token: String) {
         request("POST", "/api/v1/unpair", token, null)
     }
@@ -240,6 +364,115 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
         return bytes
     }
 
+    /**
+     * One tile logo to the PC, so the editor there shows the image the
+     * phone picked: PNG bytes only, under the opaque id the layout
+     * stores, at most [MAX_TILE_ICON_BYTES]. No file name or path is
+     * ever sent; the agent derives its storage from the paired device
+     * and this validated id. Best effort at the caller: an older agent's
+     * 404, or a full store's 409, leaves the panel exactly as it was.
+     */
+    fun putTileIcon(token: String, iconId: String, bytes: ByteArray) {
+        if (!isTileLogoId(iconId) || bytes.isEmpty() ||
+            bytes.size > MAX_TILE_ICON_BYTES || !isPng(bytes)
+        ) {
+            throw AgentException("That tile logo is not one this phone will send.")
+        }
+        val connection = open("PUT", "/api/v1/tile-icons/$iconId", token, null, "image/png")
+        try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "image/png")
+            connection.outputStream.use { it.write(bytes) }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw AgentException(defaultMessage(status)).apply { this.status = status }
+            }
+        } catch (e: AgentException) {
+            throw e
+        } catch (e: IOException) {
+            throw unreachable(e)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
+     * One tile logo the PC holds for this phone — picked in its editor,
+     * say — as capped PNG bytes, or a 404 for one it does not have.
+     */
+    fun tileIcon(token: String, iconId: String): ByteArray {
+        if (!isTileLogoId(iconId)) {
+            throw AgentException("That tile logo is not one this phone will use.")
+        }
+        val bytes = binary(
+            "/api/v1/tile-icons/$iconId",
+            token,
+            "image/png",
+            MAX_TILE_ICON_BYTES,
+            "The PC sent a logo this phone will not use.",
+        )
+        if (!isPng(bytes)) {
+            throw AgentException("The PC sent a logo this phone will not use.")
+        }
+        return bytes
+    }
+
+    /**
+     * The PC editor's current draft render request, or null when
+     * there is nothing to do (204). Authenticated and capped like the
+     * panel config it carries; an older agent's 404 or 405 keeps its
+     * status so the caller can stop asking for the session.
+     */
+    fun editorRenderRequest(token: String): EditorRenderRequest? {
+        val (status, body) = requestWithStatus(
+            "GET", "/api/v1/editor-render/request", token, null, MAX_PANEL_CONFIG_BYTES,
+        )
+        if (status == 204) return null
+        return parseEditorRenderRequest(body)
+            ?: throw AgentException("The PC sent an editor preview this phone will not use.")
+    }
+
+    /** One rendered tile PNG, named by its place in the request page. */
+    fun putEditorRenderTile(token: String, id: String, index: Int, bytes: ByteArray) {
+        if (!isEditorRenderId(id) || index !in 0..63 || bytes.isEmpty() ||
+            bytes.size > MAX_RENDER_TILE_BYTES || !isPng(bytes)
+        ) {
+            throw AgentException("That rendered tile is not one this phone will send.")
+        }
+        putPng("/api/v1/editor-render/$id/tiles/$index", token, bytes)
+    }
+
+    /** The page whole, with phone-measured element bounds. */
+    fun completeEditorRender(token: String, id: String, tiles: List<RenderedTileBounds>) {
+        if (!isEditorRenderId(id)) {
+            throw AgentException("That editor preview is not one this phone will send.")
+        }
+        val body = editorRenderCompleteBody(tiles)
+        if (body.toByteArray(Charsets.UTF_8).size > MAX_RENDER_COMPLETE_BYTES) {
+            throw AgentException("That editor preview is too large to send.")
+        }
+        request("POST", "/api/v1/editor-render/$id/complete", token, body)
+    }
+
+    private fun putPng(path: String, token: String, bytes: ByteArray) {
+        val connection = open("PUT", path, token, null, "image/png")
+        try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "image/png")
+            connection.outputStream.use { it.write(bytes) }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw AgentException(defaultMessage(status)).apply { this.status = status }
+            }
+        } catch (e: AgentException) {
+            throw e
+        } catch (e: IOException) {
+            throw unreachable(e)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     /** One capped binary body; oversized and empty are both refused. */
     private fun binary(
         path: String,
@@ -272,8 +505,18 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
         token: String?,
         body: String?,
         maxBytes: Int? = null,
-    ): String {
-        val connection = open(method, path, token, body, "application/json")
+        readTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
+    ): String = requestWithStatus(method, path, token, body, maxBytes, readTimeoutMs).second
+
+    private fun requestWithStatus(
+        method: String,
+        path: String,
+        token: String?,
+        body: String?,
+        maxBytes: Int? = null,
+        readTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
+    ): Pair<Int, String> {
+        val connection = open(method, path, token, body, "application/json", readTimeoutMs)
         try {
             if (body != null) {
                 connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -298,7 +541,7 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
                 throw AgentException(agentErrorMessage(status, text))
                     .apply { this.status = status }
             }
-            return text
+            return status to text
         } catch (e: AgentException) {
             throw e
         } catch (e: IOException) {
@@ -314,11 +557,12 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
         token: String?,
         body: String?,
         accept: String,
+        readTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
     ): HttpURLConnection = try {
         (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 3_000
-            readTimeout = 3_000
+            readTimeout = readTimeoutMs
             useCaches = false
             setRequestProperty("Accept", accept)
             if (token != null) {
@@ -340,6 +584,16 @@ class AgentClient(private val baseUrl: String, deviceName: String?) {
     )
 
     private fun defaultMessage(status: Int): String = defaultAgentMessage(status)
+
+    private companion object {
+        const val DEFAULT_TIMEOUT_MS = 3_000
+
+        /** A graceful close's bounded wait, with room to spare. */
+        const val APP_TOGGLE_TIMEOUT_MS = 15_000
+
+        /** A VPN dial Windows is still working on is not a dead PC. */
+        const val VPN_TOGGLE_TIMEOUT_MS = 60_000
+    }
 }
 
 /**
@@ -365,3 +619,28 @@ private fun defaultAgentMessage(status: Int): String = when (status) {
  */
 fun mediaSelectBody(sessionId: String?): String =
     JSONObject().put("id", sessionId ?: JSONObject.NULL).toString()
+
+/**
+ * The app-volume body: the opaque id and the one change being made,
+ * a level held to 0..100 or a mute, never an empty change and never
+ * a field the caller did not ask for — a drag must not re-send a
+ * mute someone changed on the PC, or the other way round.
+ */
+fun appVolumeBody(sessionId: String, level: Int?, muted: Boolean?): String {
+    require(level != null || muted != null) { "an app volume change changes something" }
+    return JSONObject()
+        .put("id", sessionId)
+        .apply {
+            level?.let { put("level", it.coerceIn(0, 100)) }
+            muted?.let { put("muted", it) }
+        }
+        .toString()
+}
+
+/** The brightness body: opaque id and a level held to 0..100. */
+fun brightnessBody(id: String, level: Int): String =
+    JSONObject().put("id", id).put("level", level.coerceIn(0, 100)).toString()
+
+/** The audio-default body: opaque id and "output" or "input". */
+fun audioDefaultBody(id: String, kind: String): String =
+    JSONObject().put("id", id).put("kind", kind).toString()

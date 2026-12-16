@@ -65,6 +65,7 @@ fun MediaSessionPicker(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = tokens.dialog,
+        shape = RoundedCornerShape(12.dp),
         title = {
             Text("Media source", color = Color.White, fontWeight = FontWeight.Bold)
         },

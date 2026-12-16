@@ -270,7 +270,9 @@ class ProcessRankingTests {
             processesForSort(parsed.processes, null, ProcessSort.RAM).map { it.name },
         )
         assertEquals(ProcessSort.RAM, processSortFromStored("RAM"))
-        assertEquals(ProcessSort.CPU, processSortFromStored("GPU"))
+        assertEquals(ProcessSort.GPU, processSortFromStored("GPU"))
+        assertEquals(ProcessSort.NETWORK, processSortFromStored("NETWORK"))
+        assertEquals(ProcessSort.CPU, processSortFromStored("DISK"))
         assertEquals(ProcessSort.CPU, processSortFromStored(null))
     }
 

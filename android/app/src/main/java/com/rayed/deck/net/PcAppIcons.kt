@@ -15,6 +15,9 @@ package com.rayed.deck.net
 /** The agent never sends more than this; the phone never reads more. */
 const val MAX_PC_APP_ICON_BYTES = 256 * 1_024
 
+/** The shared tile-icon sync cap, both ways: 262,144 bytes of PNG. */
+const val MAX_TILE_ICON_BYTES = 262_144
+
 /** Decoded logos are capped here; the tile they fill is far smaller. */
 const val MAX_LOGO_DIMENSION = 256
 

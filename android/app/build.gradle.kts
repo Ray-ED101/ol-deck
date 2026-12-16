@@ -12,8 +12,8 @@ android {
         applicationId = "com.rayed.deck"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.6.1"
+        versionCode = 21
+        versionName = "0.7.8"
     }
 
     buildTypes {

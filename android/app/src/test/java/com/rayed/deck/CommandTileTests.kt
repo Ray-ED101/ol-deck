@@ -58,22 +58,19 @@ class CommandTileTests {
     @Test
     fun `a command is a custom tile on any page, at a launch tile's size`() {
         assertTrue(TileKind.COMMAND in CUSTOM_TILE_KINDS)
-        assertEquals(TileLimits(8, 8, 24, 16), tileLimits(TileKind.COMMAND))
+        assertEquals(TileLimits(8, 8, 48, 24), tileLimits(TileKind.COMMAND))
         assertEquals(12 to 12, defaultTileSize(TileKind.COMMAND))
         // Validation takes no page: any kind may sit anywhere, and
         // TilePlacementTests puts this one on each page in turn.
         assertNotNull(validTile(command()))
-        // Outside its limits is not a layout, whichever way.
+        // Under its minimum is not a layout; there is no maximum but
+        // the grid, so a whole page is one.
         assertNull(
             validTile(
                 command().copy(rect = GridRect(0, 0, 7, 12)),
             ),
         )
-        assertNull(
-            validTile(
-                command().copy(rect = GridRect(0, 0, 12, 17)),
-            ),
-        )
+        assertNotNull(validTile(command().copy(rect = GridRect(0, 0, 48, 24))))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.rayed.deck.util
 
 import com.rayed.deck.model.Actions
+import com.rayed.deck.model.WindowsControls
 
 /**
  * The panel layout, as pure data and pure rules.
@@ -73,11 +74,41 @@ data class TileLimits(
 enum class TileKind {
     CLOCK, CPU, MEMORY, NETWORK, MEDIA, SHORTCUTS, VOLUME,
     CPU_HISTORY, SYSTEM_MEMORY, STORAGE, SYSTEM_NETWORK, PROCESSES,
+    GPU, APP_VOLUME,
     ACTION, STAT, NOTE, PC_APP, COMMAND,
+    BRIGHTNESS, TASKBAR_APP, WINDOWS_CONTROL, BRIGHTNESS_MIXER,
 }
 
+/** Which way a slider tile's sliders run (v0.7.8). */
+enum class SliderOrientation { HORIZONTAL, VERTICAL }
+
+/** The only kinds that may carry a slider orientation. */
+val SLIDER_TILE_KINDS = setOf(
+    TileKind.VOLUME, TileKind.APP_VOLUME,
+    TileKind.BRIGHTNESS, TileKind.BRIGHTNESS_MIXER,
+)
+
+/**
+ * A slider kind's shipped orientation, or null for a kind with no
+ * slider tile of its own. Media seek is part of the media card, not
+ * a slider tile, so it is deliberately not here. An absent stored
+ * orientation means this, so old layouts draw exactly as they did.
+ */
+fun defaultSliderOrientation(kind: TileKind): SliderOrientation? = when (kind) {
+    TileKind.VOLUME, TileKind.BRIGHTNESS -> SliderOrientation.HORIZONTAL
+    TileKind.APP_VOLUME, TileKind.BRIGHTNESS_MIXER -> SliderOrientation.VERTICAL
+    else -> null
+}
+
+/** The orientation a tile really draws: its choice, else the shipped one. */
+fun effectiveSliderOrientation(
+    kind: TileKind,
+    chosen: SliderOrientation?,
+): SliderOrientation? =
+    chosen?.takeIf { kind in SLIDER_TILE_KINDS } ?: defaultSliderOrientation(kind)
+
 /** What a stat tile may show. Every one is a number the panel really has. */
-enum class StatMetric { CPU, MEMORY, NETWORK, PING, BATTERY, UPTIME, DRIVE }
+enum class StatMetric { CPU, GPU, MEMORY, NETWORK, PING, BATTERY, UPTIME, DRIVE }
 
 enum class StatStyle { NUMBER, METER, GRAPH }
 
@@ -144,7 +175,328 @@ data class TileConfig(
      * card carries them.
      */
     val shortcutLabels: List<String> = emptyList(),
+    /**
+     * This instance's own colours, each a plain "#RRGGBB" or null for
+     * the deck theme's. An invalid stored colour is dropped to the
+     * deck theme by [validTile], never the page. A chosen text colour
+     * that cannot be read on the chosen background is replaced at
+     * draw time only (util/Customization.kt), so the stored choice
+     * survives a later background change.
+     */
+    val themeAccent: String? = null,
+    val themeBackground: String? = null,
+    val themeText: String? = null,
+    /**
+     * Whether external icons (a picked logo, the PC's extracted icon)
+     * wear the accent duotone. True unless the user asked for the
+     * original colours; meaningful only where an icon exists, but it
+     * may ride any tile so both editors store one shape.
+     */
+    val iconThemed: Boolean = true,
+    /**
+     * The Shortcuts card's per-button logo ids, at most four, in button
+     * order; a blank entry keeps that button drawn. Only the Shortcuts
+     * card carries them.
+     */
+    val shortcutLogoIds: List<String> = emptyList(),
+    /** v0.7.5: a brightness tile's optional display, opaque id + label. */
+    val displayId: String? = null,
+    val displayLabel: String? = null,
+    /** A pinned taskbar app, by opaque id, with its PC label. */
+    val taskbarId: String? = null,
+    val taskbarLabel: String? = null,
+    /** One of the nine fixed Windows control ids. */
+    val controlId: String? = null,
+    /**
+     * v0.7.8: this slider tile's orientation, or null for the
+     * kind's shipped one. Valid only for [SLIDER_TILE_KINDS];
+     * validation drops it from every other kind.
+     */
+    val sliderOrientation: SliderOrientation? = null,
+    /** Where this instance's elements sit, away from their defaults. */
+    val elementOffsets: List<ElementOffset> = emptyList(),
 )
+
+/**
+ * One element moved or resized from its default, in permille of the
+ * tile's width and height, so the same arrangement survives a resize
+ * and a different phone. [id] is one of the kind's elements
+ * ([tileElementIds]); x and y stay inside -900..900, [scaleX] and
+ * [scaleY] are the legacy permille of the element's own size
+ * (1000 = default, 400..3000), and [widthCellsCenti] and
+ * [heightCellsCenti] are v0.7.8's absolute outer size in hundredths
+ * of a cell of the same 48 by 24 page grid, both or neither. When
+ * the cells are present they win over the legacy scales, so the same
+ * typed size is the same visual size in any tile; when they are
+ * absent the legacy scales are honoured exactly, so an older layout
+ * is visually unchanged. An entry is stored only when the offset is
+ * nonzero, a scale is not the default, or an absolute size is set.
+ * Uneven sizes may distort text; that is the user's choice, made
+ * with the corner handle or the size fields.
+ */
+data class ElementOffset(
+    val id: String,
+    val x: Int,
+    val y: Int,
+    val scaleX: Int = DEFAULT_ELEMENT_SCALE,
+    val scaleY: Int = DEFAULT_ELEMENT_SCALE,
+    /** Absolute outer width in hundredths of a grid cell, with the height. */
+    val widthCellsCenti: Int? = null,
+    val heightCellsCenti: Int? = null,
+)
+
+const val MAX_ELEMENT_OFFSET_PERMILLE = 900
+const val MAX_ELEMENT_OFFSETS = 24
+const val DEFAULT_ELEMENT_SCALE = 1000
+const val MIN_ELEMENT_SCALE = 400
+const val MAX_ELEMENT_SCALE = 3000
+
+/** Absolute element bounds: 0.10..48.00 cells wide, 0.10..24.00 high. */
+const val MIN_ELEMENT_CELLS_CENTI = 10
+const val MAX_ELEMENT_WIDTH_CELLS_CENTI = LAYOUT_COLUMNS * 100
+const val MAX_ELEMENT_HEIGHT_CELLS_CENTI = LAYOUT_ROWS * 100
+
+/** Both absolute fields inside their bounds, or neither of them. */
+fun hasValidElementCells(offset: ElementOffset): Boolean {
+    val width = offset.widthCellsCenti
+    val height = offset.heightCellsCenti
+    return if (width == null || height == null) {
+        width == null && height == null
+    } else {
+        width in MIN_ELEMENT_CELLS_CENTI..MAX_ELEMENT_WIDTH_CELLS_CENTI &&
+            height in MIN_ELEMENT_CELLS_CENTI..MAX_ELEMENT_HEIGHT_CELLS_CENTI
+    }
+}
+
+/** Every element id any kind may carry, the shared contract's whole set. */
+val TILE_ELEMENT_IDS: List<String> =
+    TileKind.entries.flatMap { tileElementIds(it) }.distinct()
+
+/**
+ * The elements one kind is drawn from, identical on the PC (v0.7.5,
+ * ungrouped). The tile editor drags and resizes exactly these, the
+ * panel transforms exactly these, and an offset naming anything else
+ * is dropped rather than stored. Rows and channels are by visible
+ * slot, so dynamic content flows through the slot it lands in.
+ * Honest remainder: inside a row its name and numbers, inside a
+ * fader its label, track and mute, a note's lines and a graph's own
+ * drawing stay together — they are one reading, not loose parts.
+ */
+fun tileElementIds(kind: TileKind): List<String> = when (kind) {
+    TileKind.CLOCK -> listOf("title", "value", "date", "detail", "ci")
+    TileKind.CPU -> listOf("title", "value", "temperature", "graph", "detail")
+    TileKind.MEMORY -> listOf("title", "value", "bar", "detail", "extra")
+    TileKind.NETWORK -> listOf("title", "ping", "graph", "down", "up", "detail")
+    TileKind.MEDIA -> listOf(
+        "title", "artwork", "track", "artist", "subtitle", "progress",
+        "previous", "play", "next", "switch",
+    )
+    TileKind.SHORTCUTS -> listOf(
+        "title", "subtitle", "button1", "button2", "button3", "button4",
+    )
+    TileKind.VOLUME -> listOf(
+        "title", "value", "mute", "detail", "slider", "output", "input",
+    )
+    TileKind.CPU_HISTORY -> listOf("title", "value", "temperature", "graph")
+    TileKind.SYSTEM_MEMORY -> listOf("title", "value", "bar", "detail", "extra")
+    TileKind.STORAGE -> listOf(
+        "title", "subtitle", "row1", "row2", "row3", "row4", "more",
+    )
+    TileKind.SYSTEM_NETWORK -> listOf("title", "ping", "value", "graph", "detail")
+    TileKind.PROCESSES -> listOf(
+        "title", "subtitle", "sort",
+        "row1", "row2", "row3", "row4", "row5", "row6",
+    )
+    TileKind.GPU -> listOf(
+        "title", "value", "temperature", "graph", "bar", "barValue", "detail",
+    )
+    TileKind.APP_VOLUME -> listOf("title", "master") +
+        (1..9).map { "channel$it" } + "paging"
+    TileKind.ACTION, TileKind.PC_APP, TileKind.COMMAND,
+    TileKind.TASKBAR_APP, TileKind.WINDOWS_CONTROL,
+    -> listOf("icon", "title", "subtitle")
+    // Graph and bar are each rendered only in that style.
+    TileKind.STAT -> listOf("title", "value", "graph", "bar", "detail")
+    TileKind.NOTE -> listOf("title", "body")
+    TileKind.BRIGHTNESS -> listOf("title", "value", "slider", "detail", "selector")
+    TileKind.BRIGHTNESS_MIXER -> listOf("title") +
+        (1..8).map { "display$it" } + listOf("paging", "detail")
+}
+
+/** Pre-v0.7.5 grouped ids and the individuals each one expands to. */
+fun legacyElementGroups(kind: TileKind): Map<String, List<String>> = when (kind) {
+    TileKind.MEDIA -> mapOf(
+        "body" to listOf("track", "artist", "subtitle"),
+        "controls" to listOf("previous", "play", "next"),
+    )
+    TileKind.SHORTCUTS -> mapOf(
+        "controls" to listOf("button1", "button2", "button3", "button4"),
+    )
+    TileKind.VOLUME -> mapOf("controls" to listOf("slider"))
+    TileKind.STORAGE -> mapOf(
+        "list" to listOf("row1", "row2", "row3", "row4", "more"),
+    )
+    TileKind.PROCESSES -> mapOf(
+        "controls" to listOf("sort"),
+        "list" to listOf("row1", "row2", "row3", "row4", "row5", "row6"),
+    )
+    TileKind.APP_VOLUME -> mapOf(
+        "controls" to listOf("master"),
+        "list" to (1..9).map { "channel$it" } + "paging",
+    )
+    else -> emptyMap()
+}
+
+/**
+ * Stored element transforms made safe for [kind]: at most
+ * [MAX_ELEMENT_OFFSETS] entries are even read, the first valid entry
+ * for an element wins, an element the kind does not have, a duplicate,
+ * an out-of-range offset or scale are dropped, and a wholly default
+ * entry is never stored. A legacy grouped entry, when none of its
+ * individuals is stored, expands its x/y (never a scale) to them, so
+ * an arrangement made before v0.7.5 keeps its place.
+ */
+fun cleanElementOffsets(kind: TileKind, raw: List<ElementOffset>): List<ElementOffset> {
+    val known = tileElementIds(kind)
+    val legacy = legacyElementGroups(kind)
+    val first = LinkedHashMap<String, ElementOffset>()
+    raw.take(MAX_ELEMENT_OFFSETS).forEach { offset ->
+        if ((offset.id in known || offset.id in legacy) &&
+            offset.x in -MAX_ELEMENT_OFFSET_PERMILLE..MAX_ELEMENT_OFFSET_PERMILLE &&
+            offset.y in -MAX_ELEMENT_OFFSET_PERMILLE..MAX_ELEMENT_OFFSET_PERMILLE &&
+            offset.scaleX in MIN_ELEMENT_SCALE..MAX_ELEMENT_SCALE &&
+            offset.scaleY in MIN_ELEMENT_SCALE..MAX_ELEMENT_SCALE &&
+            hasValidElementCells(offset) &&
+            offset.id !in first
+        ) {
+            first[offset.id] = offset
+        }
+    }
+    val kept = mutableListOf<ElementOffset>()
+    fun keep(offset: ElementOffset) {
+        if ((offset.x != 0 || offset.y != 0 ||
+                offset.scaleX != DEFAULT_ELEMENT_SCALE ||
+                offset.scaleY != DEFAULT_ELEMENT_SCALE ||
+                offset.widthCellsCenti != null) &&
+            kept.none { it.id == offset.id }
+        ) {
+            kept += offset
+        }
+    }
+    first.values.filter { it.id in known }.forEach(::keep)
+    legacy.forEach { (group, individuals) ->
+        val stored = first[group]
+        if (stored != null && individuals.none { it in first }) {
+            individuals.forEach { keep(ElementOffset(it, stored.x, stored.y)) }
+        }
+    }
+    return kept.take(MAX_ELEMENT_OFFSETS)
+}
+
+/**
+ * A corner-handle drag in the contract's terms: the corner moved
+ * [dxPx]/[dyPx] tile pixels from where the drag began, so each scale
+ * grows by that share of the element's unscaled size, held to
+ * 400..3000 permille. The offset itself never moves while resizing.
+ */
+fun resizedElementOffset(
+    start: ElementOffset,
+    dxPx: Float,
+    dyPx: Float,
+    elementWidthPx: Float,
+    elementHeightPx: Float,
+): ElementOffset {
+    fun axis(scale: Int, delta: Float, size: Float): Int =
+        if (size <= 0f) {
+            scale
+        } else {
+            (scale + delta / size * 1000f).toInt()
+                .coerceIn(MIN_ELEMENT_SCALE, MAX_ELEMENT_SCALE)
+        }
+    return start.copy(
+        scaleX = axis(start.scaleX, dxPx, elementWidthPx),
+        scaleY = axis(start.scaleY, dyPx, elementHeightPx),
+        widthCellsCenti = null,
+        heightCellsCenti = null,
+    )
+}
+
+/**
+ * A dragged element held where it can still be found: inside the
+ * contract's permille bounds, and — from the element's measured
+ * default place and size, in pixels — with at least [minVisiblePx] of
+ * it inside the tile on each axis, so no drag can lose an element
+ * behind the card's clip. Reset is still one tap away in the editor;
+ * this is what makes it a choice rather than a rescue.
+ */
+fun clampElementOffset(
+    id: String,
+    xPermille: Int,
+    yPermille: Int,
+    tileWidthPx: Float,
+    tileHeightPx: Float,
+    defaultLeftPx: Float,
+    defaultTopPx: Float,
+    elementWidthPx: Float,
+    elementHeightPx: Float,
+    minVisiblePx: Float,
+    scaleX: Int = DEFAULT_ELEMENT_SCALE,
+    scaleY: Int = DEFAULT_ELEMENT_SCALE,
+    widthCellsCenti: Int? = null,
+    heightCellsCenti: Int? = null,
+): ElementOffset {
+    fun axis(
+        wanted: Int,
+        tilePx: Float,
+        defaultPx: Float,
+        elementPx: Float,
+    ): Int {
+        val bounded = wanted.coerceIn(
+            -MAX_ELEMENT_OFFSET_PERMILLE,
+            MAX_ELEMENT_OFFSET_PERMILLE,
+        )
+        if (tilePx <= 0f || elementPx <= 0f) return bounded
+        val visible = minOf(minVisiblePx, elementPx, tilePx)
+        // The element's left edge may go as far as visible short of
+        // either tile edge, and no further.
+        val lowPx = visible - elementPx - defaultPx
+        val highPx = tilePx - visible - defaultPx
+        val wantedPx = bounded / 1000f * tilePx
+        val clampedPx = if (lowPx <= highPx) wantedPx.coerceIn(lowPx, highPx) else wantedPx
+        return (clampedPx / tilePx * 1000f).toInt().coerceIn(
+            -MAX_ELEMENT_OFFSET_PERMILLE,
+            MAX_ELEMENT_OFFSET_PERMILLE,
+        )
+    }
+    return ElementOffset(
+        id,
+        axis(xPermille, tileWidthPx, defaultLeftPx, elementWidthPx),
+        axis(yPermille, tileHeightPx, defaultTopPx, elementHeightPx),
+        scaleX.coerceIn(MIN_ELEMENT_SCALE, MAX_ELEMENT_SCALE),
+        scaleY.coerceIn(MIN_ELEMENT_SCALE, MAX_ELEMENT_SCALE),
+        widthCellsCenti,
+        heightCellsCenti,
+    )
+}
+
+/** A tile colour in the one stored spelling, or null for anything else. */
+fun cleanTileColour(raw: String?): String? {
+    val text = raw ?: return null
+    if (text.length != 7 || !text.startsWith("#")) return null
+    val digits = text.drop(1)
+    if (digits.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+    return "#" + digits.uppercase()
+}
+
+/**
+ * Shortcut button logos made safe, mirroring the button names: at most
+ * four, an entry that is not a logo id blanked to the drawing, and
+ * trailing blanks dropped.
+ */
+fun cleanShortcutLogoIds(raw: List<String>): List<String> =
+    raw.take(HOME_SHORTCUT_COUNT)
+        .map { if (isTileLogoId(it)) it else "" }
+        .dropLastWhile { it.isEmpty() }
 
 data class PanelTile(
     val id: String,
@@ -157,10 +509,32 @@ data class PageLayout(val tiles: List<PanelTile>) {
     fun tile(id: String): PanelTile? = tiles.firstOrNull { it.id == id }
 }
 
+/** One user page past the core three (v0.7.5), by stable id. */
+data class ExtraPage(val id: String, val name: String, val layout: PageLayout)
+
+const val MAX_EXTRA_PAGES = 8
+const val MAX_PAGES = 8
+const val MAX_PAGE_NAME_LENGTH = 24
+
+private val EXTRA_PAGE_ID = Regex("^page-[a-z0-9]{8,24}$")
+
+fun isExtraPageId(raw: String?): Boolean = raw != null && EXTRA_PAGE_ID.matches(raw)
+
+/** Page keys on the wire and in the editors: core names, then extra ids. */
+val CORE_PAGE_KEYS = listOf("system", "home", "controls")
+
+fun PanelPage.key(): String = name.lowercase()
+
 data class PanelLayouts(
     val system: PageLayout,
     val home: PageLayout,
     val controls: PageLayout,
+    /** Extra pages in swipe order after the visible core pages. */
+    val extraPages: List<ExtraPage> = emptyList(),
+    /** Core keys the user deleted; their stored tiles are cleared. */
+    val deletedCorePages: Set<String> = emptySet(),
+    /** Custom core names by core key; absent is the shipped name. */
+    val corePageNames: Map<String, String> = emptyMap(),
 ) {
     fun page(page: PanelPage): PageLayout = when (page) {
         PanelPage.SYSTEM -> system
@@ -173,13 +547,169 @@ data class PanelLayouts(
         PanelPage.HOME -> copy(home = layout)
         PanelPage.CONTROLS -> copy(controls = layout)
     }
+
+    /** Every visible page key in panel order; deleted core pages never show. */
+    fun pageKeys(): List<String> =
+        CORE_PAGE_KEYS.filter { it !in deletedCorePages } + extraPages.map { it.id }
+
+    fun layoutForKey(key: String): PageLayout? = when {
+        key in deletedCorePages -> null
+        key == "system" -> system
+        key == "home" -> home
+        key == "controls" -> controls
+        else -> extraPages.firstOrNull { it.id == key }?.layout
+    }
+
+    /** [key]'s layout, or the first visible page's when it is gone. */
+    fun layoutOrFirst(key: String): PageLayout =
+        layoutForKey(key) ?: pageKeys().firstOrNull()?.let(::layoutForKey)
+            ?: PageLayout(emptyList())
+
+    fun withLayoutKey(key: String, layout: PageLayout): PanelLayouts = when {
+        key in deletedCorePages -> this
+        key == "system" -> copy(system = layout)
+        key == "home" -> copy(home = layout)
+        key == "controls" -> copy(controls = layout)
+        else -> copy(
+            extraPages = extraPages.map {
+                if (it.id == key) it.copy(layout = layout) else it
+            },
+        )
+    }
+
+    fun pageName(key: String): String = corePageNames[key] ?: when (key) {
+        "system" -> "System"
+        "home" -> "Home"
+        "controls" -> "Controls"
+        else -> extraPages.firstOrNull { it.id == key }?.name ?: "Page"
+    }
+}
+
+/**
+ * The page structure whole, or null: deleted core keys and custom
+ * core names name only core pages, names follow the extra-page rules,
+ * extras are valid, and 1..[MAX_PAGES] pages are visible (extras at
+ * most [MAX_EXTRA_PAGES]; the total cap governs). A deleted core
+ * page's tiles are cleared here, so no reader can resurrect them.
+ */
+fun validPageStructure(layouts: PanelLayouts): PanelLayouts? {
+    if (!CORE_PAGE_KEYS.containsAll(layouts.deletedCorePages)) return null
+    if (!CORE_PAGE_KEYS.containsAll(layouts.corePageNames.keys)) return null
+    val names = layouts.corePageNames.mapValues { (_, name) ->
+        cleanTileText(name, MAX_PAGE_NAME_LENGTH) ?: return null
+    }
+    val extras = validExtraPages(layouts.extraPages) ?: return null
+    val visible = CORE_PAGE_KEYS.size - layouts.deletedCorePages.size + extras.size
+    if (visible !in 1..MAX_PAGES) return null
+    var result = layouts.copy(extraPages = extras, corePageNames = names)
+    layouts.deletedCorePages.forEach { key ->
+        result = when (key) {
+            "system" -> result.copy(system = PageLayout(emptyList()))
+            "home" -> result.copy(home = PageLayout(emptyList()))
+            else -> result.copy(controls = PageLayout(emptyList()))
+        }
+    }
+    return result
+}
+
+/** Extra pages made safe whole, or null: bounded, unique valid ids. */
+fun validExtraPages(raw: List<ExtraPage>): List<ExtraPage>? {
+    if (raw.size > MAX_EXTRA_PAGES) return null
+    if (raw.map { it.id }.toSet().size != raw.size) return null
+    return raw.map { page ->
+        if (!isExtraPageId(page.id)) return null
+        val name = cleanTileText(page.name, MAX_PAGE_NAME_LENGTH) ?: return null
+        val layout = validPageLayout(page.layout.tiles) ?: return null
+        ExtraPage(page.id, name, layout)
+    }
+}
+
+/** A new empty extra page, or these layouts when full or unusable. */
+fun addExtraPage(layouts: PanelLayouts, id: String, name: String): PanelLayouts {
+    val clean = cleanTileText(name, MAX_PAGE_NAME_LENGTH) ?: return layouts
+    if (!isExtraPageId(id) || layouts.pageKeys().size >= MAX_PAGES ||
+        layouts.extraPages.size >= MAX_EXTRA_PAGES ||
+        layouts.extraPages.any { it.id == id }
+    ) {
+        return layouts
+    }
+    return layouts.copy(
+        extraPages = layouts.extraPages + ExtraPage(id, clean, PageLayout(emptyList())),
+    )
+}
+
+fun renameExtraPage(layouts: PanelLayouts, id: String, name: String): PanelLayouts {
+    val clean = cleanTileText(name, MAX_PAGE_NAME_LENGTH) ?: return layouts
+    return layouts.copy(
+        extraPages = layouts.extraPages.map {
+            if (it.id == id) it.copy(name = clean) else it
+        },
+    )
+}
+
+/** Only an extra id goes here, and never the last visible page. */
+fun deleteExtraPage(layouts: PanelLayouts, id: String): PanelLayouts =
+    if (layouts.pageKeys().size <= 1) {
+        layouts
+    } else {
+        layouts.copy(extraPages = layouts.extraPages.filter { it.id != id })
+    }
+
+/** Any visible page renamed; core names ride [PanelLayouts.corePageNames]. */
+fun renamePage(layouts: PanelLayouts, key: String, name: String): PanelLayouts {
+    val clean = cleanTileText(name, MAX_PAGE_NAME_LENGTH) ?: return layouts
+    if (key !in layouts.pageKeys()) return layouts
+    return if (key in CORE_PAGE_KEYS) {
+        layouts.copy(corePageNames = layouts.corePageNames + (key to clean))
+    } else {
+        renameExtraPage(layouts, key, clean)
+    }
+}
+
+/**
+ * Any visible page deleted, minimum one: an extra is removed, a core
+ * page has its tiles cleared and is marked deleted (the pages object
+ * stays for migration). Callers confirm first; editor undo restores
+ * the draft whole.
+ */
+fun deletePage(layouts: PanelLayouts, key: String): PanelLayouts {
+    if (key !in layouts.pageKeys() || layouts.pageKeys().size <= 1) return layouts
+    if (key !in CORE_PAGE_KEYS) return deleteExtraPage(layouts, key)
+    val marked = layouts.copy(deletedCorePages = layouts.deletedCorePages + key)
+    return validPageStructure(marked) ?: layouts
+}
+
+/** One extra page moved one place among the extras, or unchanged. */
+fun moveExtraPage(layouts: PanelLayouts, id: String, delta: Int): PanelLayouts {
+    val pages = layouts.extraPages.toMutableList()
+    val from = pages.indexOfFirst { it.id == id }
+    val to = from + delta
+    if (from < 0 || to !in pages.indices) return layouts
+    pages.add(to, pages.removeAt(from))
+    return layouts.copy(extraPages = pages)
+}
+
+/**
+ * Where the panel opens: the named extra page when it still exists,
+ * otherwise the core start page — a deleted start page falls back,
+ * never to a blank or a crash.
+ */
+fun startPageIndex(layouts: PanelLayouts, core: PanelPage, startPageId: String?): Int {
+    val keys = layouts.pageKeys()
+    val extra = startPageId?.takeIf(::isExtraPageId)?.let { keys.indexOf(it) } ?: -1
+    if (extra >= 0) return extra
+    val coreIndex = keys.indexOf(core.key())
+    return if (coreIndex >= 0) coreIndex else 0
 }
 
 /** Every phone-picked logo a saved layout names, page by page. */
 fun PanelLayouts.tileLogoIds(): Set<String> =
-    listOf(system, home, controls)
+    pageKeys().mapNotNull(::layoutForKey)
         .flatMap { it.tiles }
-        .mapNotNull { it.config.logoId }
+        .flatMap { tile ->
+            listOfNotNull(tile.config.logoId) +
+                tile.config.shortcutLogoIds.filter { it.isNotEmpty() }
+        }
         .toSet()
 
 /**
@@ -195,10 +725,13 @@ val BUILT_IN_TILE_KINDS = listOf(
     TileKind.MEDIA, TileKind.SHORTCUTS, TileKind.VOLUME,
     TileKind.CPU_HISTORY, TileKind.SYSTEM_MEMORY, TileKind.STORAGE,
     TileKind.SYSTEM_NETWORK, TileKind.PROCESSES,
+    TileKind.GPU, TileKind.APP_VOLUME, TileKind.BRIGHTNESS,
+    TileKind.BRIGHTNESS_MIXER,
 )
 
 val CUSTOM_TILE_KINDS = listOf(
     TileKind.ACTION, TileKind.STAT, TileKind.NOTE, TileKind.PC_APP, TileKind.COMMAND,
+    TileKind.TASKBAR_APP, TileKind.WINDOWS_CONTROL,
 )
 
 /**
@@ -213,22 +746,37 @@ val TILE_ICON_NAMES = listOf(
     "CAMERA", "RECORD", "KEYBOARD", "CLIPBOARD", "DESKTOP", "SEARCH",
 )
 
-fun tileLimits(kind: TileKind): TileLimits = when (kind) {
-    TileKind.CLOCK -> TileLimits(10, 8, 28, 18)
-    TileKind.CPU -> TileLimits(8, 8, 24, 18)
-    TileKind.MEMORY -> TileLimits(8, 8, 20, 16)
-    TileKind.NETWORK -> TileLimits(9, 8, 28, 18)
-    TileKind.MEDIA -> TileLimits(19, 10, 40, 18)
-    TileKind.SHORTCUTS -> TileLimits(10, 10, 20, 16)
-    TileKind.VOLUME -> TileLimits(10, 9, 24, 14)
-    TileKind.CPU_HISTORY -> TileLimits(16, 8, 48, 18)
-    TileKind.SYSTEM_MEMORY -> TileLimits(10, 8, 24, 18)
-    TileKind.STORAGE -> TileLimits(13, 9, 32, 18)
-    TileKind.SYSTEM_NETWORK -> TileLimits(10, 8, 28, 18)
-    TileKind.PROCESSES -> TileLimits(13, 9, 32, 20)
-    TileKind.ACTION, TileKind.PC_APP, TileKind.COMMAND -> TileLimits(8, 8, 24, 16)
-    TileKind.STAT -> TileLimits(8, 8, 24, 16)
-    TileKind.NOTE -> TileLimits(8, 8, 32, 18)
+/**
+ * The minimums each kind shipped with, and no maximum of its own: the
+ * 48 by 24 grid is the only cap, so any tile may take a whole page and
+ * its content scales to the room (ui/PanelGrid.kt). The minimum is what
+ * keeps a card honest — below it its important lines could not fit.
+ */
+fun tileLimits(kind: TileKind): TileLimits {
+    val (minWidth, minHeight) = when (kind) {
+        TileKind.CLOCK -> 10 to 8
+        TileKind.CPU -> 8 to 8
+        TileKind.MEMORY -> 8 to 8
+        TileKind.NETWORK -> 9 to 8
+        TileKind.MEDIA -> 19 to 10
+        TileKind.SHORTCUTS -> 10 to 10
+        TileKind.VOLUME -> 10 to 9
+        TileKind.CPU_HISTORY -> 16 to 8
+        TileKind.SYSTEM_MEMORY -> 10 to 8
+        TileKind.STORAGE -> 13 to 9
+        TileKind.SYSTEM_NETWORK -> 10 to 8
+        TileKind.PROCESSES -> 13 to 9
+        TileKind.GPU -> 10 to 8
+        TileKind.APP_VOLUME -> 14 to 10
+        TileKind.ACTION, TileKind.PC_APP, TileKind.COMMAND,
+        TileKind.TASKBAR_APP, TileKind.WINDOWS_CONTROL,
+        -> 8 to 8
+        TileKind.BRIGHTNESS -> 10 to 8
+        TileKind.BRIGHTNESS_MIXER -> 14 to 10
+        TileKind.STAT -> 8 to 8
+        TileKind.NOTE -> 8 to 8
+    }
+    return TileLimits(minWidth, minHeight, LAYOUT_COLUMNS, LAYOUT_ROWS)
 }
 
 /** The size a tile asks for first when it is added. */
@@ -243,7 +791,13 @@ fun defaultTileSize(kind: TileKind): Pair<Int, Int> = when (kind) {
     TileKind.SYSTEM_MEMORY, TileKind.PROCESSES -> 16 to 11
     TileKind.STORAGE -> 18 to 11
     TileKind.SYSTEM_NETWORK -> 14 to 11
-    TileKind.ACTION, TileKind.PC_APP, TileKind.COMMAND -> 12 to 12
+    TileKind.GPU -> 16 to 11
+    TileKind.APP_VOLUME -> 20 to 13
+    TileKind.ACTION, TileKind.PC_APP, TileKind.COMMAND,
+    TileKind.TASKBAR_APP, TileKind.WINDOWS_CONTROL,
+    -> 12 to 12
+    TileKind.BRIGHTNESS -> 16 to 11
+    TileKind.BRIGHTNESS_MIXER -> 20 to 13
     TileKind.STAT -> 11 to 11
     TileKind.NOTE -> 12 to 11
 }
@@ -257,6 +811,9 @@ fun tileTitle(tile: PanelTile): String = tile.config.titleOverride ?: when (tile
     TileKind.NOTE -> "Note"
     TileKind.PC_APP -> tile.config.appLabel ?: "PC app"
     TileKind.COMMAND -> tile.config.commandLabel ?: "Command"
+    TileKind.TASKBAR_APP -> tile.config.taskbarLabel ?: "Taskbar app"
+    TileKind.WINDOWS_CONTROL ->
+        WindowsControls.byId(tile.config.controlId)?.title ?: "Windows control"
     else -> prebuiltLabel(tile.kind)
 }
 
@@ -268,14 +825,20 @@ fun prebuiltLabel(kind: TileKind): String = when (kind) {
     TileKind.MEDIA -> "Now playing"
     TileKind.SHORTCUTS -> "Shortcuts"
     TileKind.VOLUME -> "Volume"
-    TileKind.CPU_HISTORY -> "CPU history"
+    TileKind.CPU_HISTORY -> "CPU"
     TileKind.STORAGE -> "Storage"
     TileKind.PROCESSES -> "Top processes"
+    TileKind.GPU -> "GPU"
+    TileKind.APP_VOLUME -> "App volume"
     TileKind.ACTION -> "Action"
     TileKind.STAT -> "Stat"
     TileKind.NOTE -> "Note"
     TileKind.PC_APP -> "PC app"
     TileKind.COMMAND -> "Command"
+    TileKind.BRIGHTNESS -> "Brightness"
+    TileKind.BRIGHTNESS_MIXER -> "Brightness mixer"
+    TileKind.TASKBAR_APP -> "Taskbar app"
+    TileKind.WINDOWS_CONTROL -> "Windows control"
 }
 
 /**
@@ -286,13 +849,39 @@ fun prebuiltLabel(kind: TileKind): String = when (kind) {
  * choosing the detailed one never renames anything already placed.
  */
 fun builtInCatalogueLabel(kind: TileKind): String = when (kind) {
-    TileKind.SYSTEM_MEMORY -> "Memory (detailed)"
-    TileKind.SYSTEM_NETWORK -> "Network (large)"
+    TileKind.CPU -> "CPU · number + graph"
+    TileKind.MEMORY -> "Memory · number + bar"
+    TileKind.NETWORK -> "Network · graph"
+    TileKind.SHORTCUTS -> "Shortcuts · 4 buttons"
+    TileKind.VOLUME -> "Master volume"
+    TileKind.CPU_HISTORY -> "CPU · wide preset, same card"
+    TileKind.SYSTEM_MEMORY -> "Memory detailed · bar + totals"
+    TileKind.STORAGE -> "Storage · drive bars"
+    TileKind.SYSTEM_NETWORK -> "Network large · number + graph"
+    TileKind.GPU -> "GPU · graph + VRAM bar"
+    TileKind.APP_VOLUME -> "App volume · mixer"
+    TileKind.BRIGHTNESS -> "Brightness · display slider"
+    TileKind.BRIGHTNESS_MIXER -> "Brightness mixer · all displays"
     else -> prebuiltLabel(kind)
+}
+
+/**
+ * The one-line detail a built-in card is catalogued under, where the
+ * shared contract gives it one: the C# library shows it beside the
+ * label, and on the phone the GPU card keeps it as its quiet line
+ * when the PC names nothing more specific. Null for a card whose
+ * label was always the whole catalogue entry.
+ */
+fun builtInCatalogueDetail(kind: TileKind): String? = when (kind) {
+    TileKind.GPU -> "Graphics"
+    TileKind.APP_VOLUME -> "Per-app mixer"
+    TileKind.BRIGHTNESS_MIXER -> "Per-display mixer"
+    else -> null
 }
 
 fun statLabel(metric: StatMetric?, drive: String? = null): String = when (metric) {
     StatMetric.CPU -> "CPU"
+    StatMetric.GPU -> "GPU"
     StatMetric.MEMORY -> "Memory"
     StatMetric.NETWORK -> "Network"
     StatMetric.PING -> "Ping"
@@ -304,12 +893,14 @@ fun statLabel(metric: StatMetric?, drive: String? = null): String = when (metric
 
 /**
  * The styles a metric can honestly wear. A graph needs real history,
- * which the PC sends for CPU and network download only; a meter needs
- * a real whole, which ping and uptime do not have. Nothing is drawn
- * from numbers nobody measured.
+ * which the PC sends for CPU, GPU and network download only; a meter
+ * needs a real whole, which ping and uptime do not have. Nothing is
+ * drawn from numbers nobody measured, and a GPU the PC is not
+ * reporting says so in every style.
  */
 fun statStyles(metric: StatMetric): List<StatStyle> = when (metric) {
-    StatMetric.CPU -> listOf(StatStyle.NUMBER, StatStyle.METER, StatStyle.GRAPH)
+    StatMetric.CPU, StatMetric.GPU ->
+        listOf(StatStyle.NUMBER, StatStyle.METER, StatStyle.GRAPH)
     StatMetric.NETWORK -> listOf(StatStyle.NUMBER, StatStyle.GRAPH)
     StatMetric.MEMORY, StatMetric.BATTERY, StatMetric.DRIVE ->
         listOf(StatStyle.NUMBER, StatStyle.METER)
@@ -428,6 +1019,35 @@ fun validTile(tile: PanelTile): PanelTile? {
                 logoId = config.logoId?.takeIf(::isTileLogoId),
             )
         }
+        TileKind.BRIGHTNESS -> {
+            // No display named is the first controllable one; an
+            // unusable id is dropped to that, never costing the page.
+            val displayId = config.displayId?.takeIf(::isPcAppId)
+            TileConfig(
+                displayId = displayId,
+                displayLabel = displayId?.let {
+                    cleanTileText(config.displayLabel, MAX_PC_APP_LABEL_LENGTH)
+                },
+            )
+        }
+        TileKind.TASKBAR_APP -> {
+            if (!isPcAppId(config.taskbarId)) return null
+            TileConfig(
+                taskbarId = config.taskbarId,
+                taskbarLabel = cleanTileText(config.taskbarLabel, MAX_PC_APP_LABEL_LENGTH)
+                    ?: return null,
+                icon = config.icon?.takeIf { it in TILE_ICON_NAMES },
+                logoId = config.logoId?.takeIf(::isTileLogoId),
+            )
+        }
+        TileKind.WINDOWS_CONTROL -> {
+            val control = WindowsControls.byId(config.controlId) ?: return null
+            TileConfig(
+                controlId = control.id,
+                icon = config.icon?.takeIf { it in TILE_ICON_NAMES },
+                logoId = config.logoId?.takeIf(::isTileLogoId),
+            )
+        }
         TileKind.SHORTCUTS -> {
             val ids = sanitizeHomeShortcutIds(config.shortcutIds)
             TileConfig(shortcutIds = ids)
@@ -450,6 +1070,22 @@ fun validTile(tile: PanelTile): PanelTile? {
             } else {
                 emptyList()
             },
+            // A tile's own colours, icon treatment and moved elements
+            // ride on any kind, each dropped to the deck's or the
+            // default place when unusable, never costing the page.
+            // Button logos belong to the Shortcuts card alone.
+            themeAccent = cleanTileColour(config.themeAccent),
+            themeBackground = cleanTileColour(config.themeBackground),
+            themeText = cleanTileColour(config.themeText),
+            iconThemed = config.iconThemed,
+            shortcutLogoIds = if (tile.kind == TileKind.SHORTCUTS) {
+                cleanShortcutLogoIds(config.shortcutLogoIds)
+            } else {
+                emptyList()
+            },
+            sliderOrientation = config.sliderOrientation
+                ?.takeIf { tile.kind in SLIDER_TILE_KINDS },
+            elementOffsets = cleanElementOffsets(tile.kind, config.elementOffsets),
         ),
     )
 }
@@ -524,15 +1160,19 @@ sealed interface MoveResult {
     data class Moved(val layout: PageLayout) : MoveResult
 
     /**
-     * Two tiles traded places, each at its own size. [reflowed] is
-     * true only for the one bounded exception to "nothing else
-     * moves": a contiguous row or column band whose cards between
-     * the two shifted to make the trade fit.
+     * Tiles traded places, each at its own size. [clusterIds] names
+     * every tile the dragged one traded with, in reading order — one
+     * for an ordinary swap, several when a big tile swapped with a
+     * cluster of small ones — and [otherId] stays the first of them,
+     * as it always has. [reflowed] is true only for the one bounded
+     * exception to "nothing else moves": a contiguous row or column
+     * band whose cards between the two shifted to make the trade fit.
      */
     data class Swapped(
         val layout: PageLayout,
         val otherId: String,
         val reflowed: Boolean = false,
+        val clusterIds: List<String> = listOf(otherId),
     ) : MoveResult
 
     data object Invalid : MoveResult
@@ -549,7 +1189,11 @@ sealed interface MoveResult {
  * narrow one at the edge (its centre could never get there) and a
  * glancing overlap is still just a snap-back.
  *
- * The search is deliberately small and deterministic. First the two
+ * The search is deliberately small and deterministic. A big card
+ * dropped over several smaller ones can trade with the whole
+ * cluster ([clusterSwap]): the small cards take its old rectangle,
+ * in their own arrangement where that fits, and it takes their
+ * place, nobody outside the cluster touched. Otherwise the two
  * cards alone: every placement of the dragged card that lands in
  * the target's old area, and of the target in the dragged card's,
  * that touches nobody else, nearest the area it is trading into
@@ -560,7 +1204,16 @@ sealed interface MoveResult {
  * full page — the one clean exception is a contiguous band: cards
  * sharing a row and height, or a column and width, with no gaps
  * between the two, trade order and repack in the same span, the
- * cards between keeping their order and sizes. Anything else is
+ * cards between keeping their order and sizes.
+ *
+ * One ordering point, on purpose. A drag the band already handled
+ * before cluster swaps existed still reflows: Media dragged across
+ * the shipped bottom row covers both Shortcuts and Volume whole, so
+ * a cluster tried first would quietly change a trade the editor has
+ * always made one way (Volume, then Shortcuts, then Media) into
+ * another. So the order is an empty move, then that reflow where
+ * the two cards alone could not fit and the band could, then the
+ * cluster, then the two cards, then refusal. Anything else is
  * invalid and the tile snaps back with the reason in the hint: no
  * push cascade, no compaction, no resizing in secret, and empty
  * space is preserved.
@@ -574,15 +1227,132 @@ fun moveTile(layout: PageLayout, id: String, proposed: GridRect): MoveResult {
     if (hit.isEmpty()) {
         return MoveResult.Moved(replace(layout, tile.copy(rect = target)))
     }
-    val other = swapTarget(target, hit) ?: return MoveResult.Invalid
-    twoCardSwap(layout, tile, other)?.let {
-        return MoveResult.Swapped(it, other.id)
+    // No single target is not the end of it: a glancing cover of one
+    // huge neighbour can outscore the small tiles a cluster is made
+    // of, so the cluster is asked either way.
+    val other = swapTarget(target, hit)
+    val two = other?.let { twoCardSwap(layout, tile, it) }
+    if (other != null && two == null) {
+        bandReflow(layout, tile, other)?.let {
+            return MoveResult.Swapped(it, other.id, reflowed = true)
+        }
     }
-    bandReflow(layout, tile, other)?.let {
-        return MoveResult.Swapped(it, other.id, reflowed = true)
+    clusterSwap(layout, tile, target, hit)?.let { (next, clusterIds) ->
+        return MoveResult.Swapped(next, clusterIds.first(), clusterIds = clusterIds)
+    }
+    if (other != null && two != null) {
+        return MoveResult.Swapped(two, other.id)
     }
     return MoveResult.Invalid
 }
+
+/**
+ * One big tile traded with several small ones, or null.
+ *
+ * The cluster is what the drag plainly means: every tile the
+ * proposed rectangle covers at least half of, each strictly smaller
+ * than the dragged tile, at least two of them. A neighbour only
+ * glancingly covered is not swallowed, and neither is a tile the
+ * dragged one's own size or bigger — that is an ordinary swap's
+ * business. So the drag has to cover at least half of each small
+ * tile it wants; a cluster spread wider than that reach is refused
+ * rather than guessed at.
+ *
+ * The small tiles must fit entirely inside the dragged tile's old
+ * rectangle, at their exact sizes: first as a rigid group, their
+ * relative arrangement and the gaps in it preserved, the group's
+ * bounding box aligned to the old rectangle's top-left, when the
+ * box fits; otherwise a deterministic backtracking pack, tiles in
+ * reading order and positions in reading order, so the same drag
+ * always lands the same way on the phone and the PC. The big tile
+ * then takes a placement of its exact size that overlaps the
+ * cluster's bounding box — the place it is trading into — touches
+ * nobody outside the cluster and does not overlap the small tiles'
+ * new rectangles, nearest that box by the same placement cost an
+ * ordinary swap uses. No fit on either side is no cluster swap:
+ * nothing is pushed, shrunk or moved in secret to make one.
+ */
+private fun clusterSwap(
+    layout: PageLayout,
+    tile: PanelTile,
+    proposed: GridRect,
+    hit: List<PanelTile>,
+): Pair<PageLayout, List<String>>? {
+    val cluster = hit.filter {
+        it.rect.area() < tile.rect.area() &&
+            overlapArea(proposed, it.rect) * 2 >= it.rect.area()
+    }.sortedWith(
+        compareBy<PanelTile> { it.rect.row }
+            .thenBy { it.rect.column }
+            .thenBy { it.id },
+    )
+    if (cluster.size < 2) return null
+    val left = cluster.minOf { it.rect.column }
+    val top = cluster.minOf { it.rect.row }
+    val box = GridRect(
+        left,
+        top,
+        cluster.maxOf { it.rect.right } - left,
+        cluster.maxOf { it.rect.bottom } - top,
+    )
+    val old = tile.rect
+    val smalls = if (box.width <= old.width && box.height <= old.height) {
+        cluster.associate { small ->
+            small.id to small.rect.copy(
+                column = old.column + small.rect.column - box.column,
+                row = old.row + small.rect.row - box.row,
+            )
+        }
+    } else {
+        packCluster(cluster, old) ?: return null
+    }
+    val rest = layout.tiles.filter { it.id != tile.id && it.id !in smalls }
+    val rect = placements(old, box, rest)
+        .firstOrNull { (place, _) -> smalls.values.none { it.overlaps(place) } }
+        ?.first ?: return null
+    val next = PageLayout(
+        layout.tiles.map {
+            when {
+                it.id == tile.id -> it.copy(rect = rect)
+                it.id in smalls -> it.copy(rect = smalls.getValue(it.id))
+                else -> it
+            }
+        },
+    )
+    return next to cluster.map { it.id }
+}
+
+/**
+ * The cluster packed inside [old] by backtracking, or null: tiles
+ * in the reading order they arrived in, each tried at every cell
+ * of the old rectangle in reading order, so a greedy first fit
+ * that strands a later tile is undone and the next arrangement
+ * tried. An area the old rectangle cannot hold is refused before
+ * the search starts, which with the kinds' minimum sizes keeps a
+ * drag preview cheap.
+ */
+private fun packCluster(cluster: List<PanelTile>, old: GridRect): Map<String, GridRect>? {
+    if (cluster.sumOf { it.rect.area() } > old.area()) return null
+    val placed = mutableListOf<Pair<String, GridRect>>()
+    fun place(index: Int): Boolean {
+        if (index == cluster.size) return true
+        val small = cluster[index]
+        for (row in old.row..old.bottom - small.rect.height) {
+            for (column in old.column..old.right - small.rect.width) {
+                val rect = GridRect(column, row, small.rect.width, small.rect.height)
+                if (placed.none { it.second.overlaps(rect) }) {
+                    placed += small.id to rect
+                    if (place(index + 1)) return true
+                    placed.removeAt(placed.lastIndex)
+                }
+            }
+        }
+        return false
+    }
+    return if (place(0)) placed.toMap() else null
+}
+
+private fun GridRect.area(): Int = width * height
 
 /**
  * The tile a drag is dropping on: the greatest covered area, at
@@ -791,6 +1561,77 @@ fun resizeTile(layout: PageLayout, id: String, width: Int, height: Int): PageLay
     return replace(layout, tile.copy(rect = rect))
 }
 
+/** What a typed tile size would do, decided before anything changes. */
+sealed interface TileSizeResult {
+    data class Applied(val layout: PageLayout) : TileSizeResult
+
+    /** The layout is untouched; [message] says plainly why. */
+    data class Refused(val message: String) : TileSizeResult
+}
+
+/**
+ * A custom size typed in grid cells, applied exactly or not at all.
+ *
+ * The corner drag clamps, because a finger asks roughly; a typed
+ * size is a precise ask, so this never does: the numbers must be
+ * whole cells, at least the kind's minimum, and the rectangle they
+ * make at the tile's current position must stay on the 48 by 24
+ * page and touch nobody — edge contact included, so an exact fit
+ * against a neighbour or the page edge applies. Anything else is
+ * refused with the reason, and the layout is left exactly as it
+ * was rather than quietly given the nearest size that fitted.
+ */
+fun applyTileSize(
+    layout: PageLayout,
+    id: String,
+    widthText: String,
+    heightText: String,
+): TileSizeResult {
+    val tile = layout.tile(id)
+        ?: return TileSizeResult.Refused("That tile is no longer on this page.")
+    val width = tileSizeNumber(widthText)
+    val height = tileSizeNumber(heightText)
+    if (width == null || height == null) {
+        return TileSizeResult.Refused(
+            "Enter whole numbers for width and height, in grid cells.",
+        )
+    }
+    val limits = tileLimits(tile.kind)
+    if (width < limits.minWidth || height < limits.minHeight) {
+        return TileSizeResult.Refused(
+            "Too small — this tile needs at least " +
+                "${limits.minWidth} × ${limits.minHeight} cells.",
+        )
+    }
+    val rect = tile.rect.copy(width = width, height = height)
+    if (width > limits.maxWidth || height > limits.maxHeight || !rect.insideGrid()) {
+        return TileSizeResult.Refused(
+            "That size runs past the edge of the " +
+                "$LAYOUT_COLUMNS × $LAYOUT_ROWS page from here.",
+        )
+    }
+    if (layout.tiles.any { it.id != id && it.rect.overlaps(rect) }) {
+        return TileSizeResult.Refused(
+            "That size would overlap a neighbouring tile. " +
+                "Move this tile, or move or shrink the neighbour first.",
+        )
+    }
+    return TileSizeResult.Applied(replace(layout, tile.copy(rect = rect)))
+}
+
+/**
+ * One typed cell count: plain digits, spaces around them forgiven,
+ * and nothing else — no sign, no decimal point, no letters. A
+ * number far past the page is held at a value still far past it, so
+ * a field full of digits is the same honest refusal rather than an
+ * overflow.
+ */
+private fun tileSizeNumber(text: String): Int? {
+    val digits = text.trim()
+    if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return null
+    return digits.fold(0) { value, digit -> minOf(1000, value * 10 + (digit - '0')) }
+}
+
 fun removeTile(layout: PageLayout, id: String): PageLayout =
     PageLayout(layout.tiles.filter { it.id != id })
 
@@ -851,3 +1692,66 @@ fun configureTile(
     val safe = validTile(tile.copy(config = config)) ?: return null
     return replace(layout, safe)
 }
+
+/**
+ * How much a tile's content grows with the room it was given, from its
+ * rectangle against the size it asks for first: the shipped sizes are
+ * exactly 1, a whole-page tile is well over half again as large in its
+ * text (its graphs, lists and faders already take the leftover room),
+ * and a minimum tile eases a little rather than clipping. The growth
+ * is held to what each axis really gave, so a tile made only wide does
+ * not grow text its height cannot hold.
+ */
+fun tileContentScale(kind: TileKind, rect: GridRect): Float {
+    // CPU, CPU history and GPU share one reference size, so at the
+    // same rectangle their shared header is exactly the same size
+    // however different their catalogue presets are.
+    val (defaultWidth, defaultHeight) = when (kind) {
+        TileKind.CPU, TileKind.CPU_HISTORY, TileKind.GPU -> 16 to 11
+        else -> defaultTileSize(kind)
+    }
+    val across = rect.width.toFloat() / defaultWidth
+    val down = rect.height.toFloat() / defaultHeight
+    val grown = kotlin.math.sqrt(across * down)
+    return minOf(grown, across * 1.35f, down * 1.35f).coerceIn(0.82f, 2.4f)
+}
+
+/**
+ * One thing an editor catalogue offers, named by what it shows. The
+ * phone's add sheet and the PC library group these differently — the
+ * sheet picks a stat's metric and style in two rows, say — but the
+ * entries are one list, so no two can be the same category, label and
+ * config wearing two names, and a button is never catalogued as if it
+ * drew a graph. PC apps and commands are the PC's own lists and are
+ * named here only as the kinds they are.
+ */
+data class CatalogueEntry(
+    val category: String,
+    val label: String,
+    /** The config choosing it makes, spelled so duplicates can be seen. */
+    val configKey: String,
+)
+
+fun tileCatalogueEntries(): List<CatalogueEntry> =
+    BUILT_IN_TILE_KINDS.map {
+        CatalogueEntry("Cards", builtInCatalogueLabel(it), it.name)
+    } + Actions.catalogue.map {
+        // Actions are buttons: one tap, no graph, and the label's
+        // category says so in both editors.
+        CatalogueEntry("Actions", it.title, "ACTION:${it.id}")
+    } + StatMetric.entries.flatMap { metric ->
+        statStyles(metric).map { style ->
+            CatalogueEntry(
+                "Stats",
+                "${statLabel(metric)} stat · " +
+                    style.name.lowercase(),
+                "STAT:${metric.name}:${style.name}",
+            )
+        }
+    } + listOf(
+        CatalogueEntry("Notes", "Note · your text", "NOTE"),
+        CatalogueEntry("PC apps", "PC app · button", "PC_APP"),
+        CatalogueEntry("Commands", "Command · button", "COMMAND"),
+    ) + WindowsControls.catalogue.map {
+        CatalogueEntry("Windows controls", it.title, "WINDOWS_CONTROL:${it.id}")
+    }
