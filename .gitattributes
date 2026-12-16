@@ -1,0 +1,4 @@
+# .editorconfig requires LF and dotnet format enforces it. Without this,
+# a Windows checkout with core.autocrlf=true rewrites every text file to
+# CRLF and the format check fails on every line.
+* text=auto eol=lf
