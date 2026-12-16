@@ -257,6 +257,16 @@ public class PanelLayoutTests
             CommandDetail = CommandRules.Builtins[0].Detail,
             Icon = CommandRules.Builtins[0].Icon,
         },
+        TileKind.TaskbarApp => new()
+        {
+            TaskbarId = "0123456789abcdef0123456789abcdef",
+            TaskbarLabel = "Chrome",
+        },
+        TileKind.WindowsControl => new()
+        {
+            ControlId = WindowsControls.NightLight,
+            Icon = "MOON",
+        },
         _ => new(),
     };
 
@@ -268,14 +278,15 @@ public class PanelLayoutTests
     }
 
     [Fact]
-    public void TheBuiltInCatalogueIsAllTwelveCardsInOrderOnNoPageInParticular()
+    public void TheBuiltInCatalogueIsAllSixteenCardsInOrderOnNoPageInParticular()
     {
         Assert.Equal(
             [
                 TileKind.Clock, TileKind.Cpu, TileKind.Memory, TileKind.Network,
                 TileKind.Media, TileKind.Shortcuts, TileKind.Volume, TileKind.CpuHistory,
                 TileKind.SystemMemory, TileKind.Storage, TileKind.SystemNetwork,
-                TileKind.Processes,
+                TileKind.Processes, TileKind.Gpu, TileKind.AppVolume,
+                TileKind.Brightness, TileKind.BrightnessMixer,
             ],
             PanelLayoutRules.BuiltInKinds);
         // Built-in and custom together are every kind there is, once each.
@@ -286,9 +297,14 @@ public class PanelLayoutTests
         // keeps the title it always had.
         Assert.Equal(
             [
-                "Clock", "CPU", "Memory", "Network", "Now playing", "Shortcuts",
-                "Volume", "CPU history", "Memory (detailed)", "Storage",
-                "Network (large)", "Top processes",
+                "Clock", "CPU · number + graph", "Memory · number + bar",
+                "Network · graph", "Now playing", "Shortcuts · 4 buttons",
+                "Master volume", "CPU history · wide graph",
+                "Memory detailed · bar + totals", "Storage · drive bars",
+                "Network large · number + graph", "Top processes",
+                "GPU · graph + VRAM bar", "App volume · mixer",
+                "Display brightness · slider",
+                "Brightness mixer · all displays",
             ],
             PanelLayoutRules.BuiltInKinds.Select(PanelLayoutRules.CatalogueLabel));
         Assert.Equal("Memory", PanelLayoutRules.PrebuiltLabel(TileKind.SystemMemory));
@@ -301,12 +317,13 @@ public class PanelLayoutTests
         // detailed and large cards are told apart there; a custom kind
         // is labelled exactly as it was, and its tile title still comes
         // from its own words.
-        Assert.Equal("Memory (detailed)",
+        Assert.Equal("Memory detailed · bar + totals",
             PanelLayoutRules.CatalogueLabel(TileKind.SystemMemory));
-        Assert.Equal("Network (large)",
+        Assert.Equal("Network large · number + graph",
             PanelLayoutRules.CatalogueLabel(TileKind.SystemNetwork));
         Assert.Equal(
-            ["Action", "Stat", "Note", "PC app", "Command"],
+            ["Action", "Stat", "Note", "PC app", "Command", "Taskbar app",
+             "Windows control"],
             PanelLayoutRules.CustomKinds.Select(PanelLayoutRules.CatalogueLabel));
         Assert.Equal(
             PanelLayoutRules.CustomKinds.Select(PanelLayoutRules.PrebuiltLabel),
@@ -316,7 +333,7 @@ public class PanelLayoutTests
     [Fact]
     public void EveryKindTwiceIsValidOnEveryPage()
     {
-        // The whole contract in one sweep: all 17 kinds, all three pages,
+        // The whole contract in one sweep: every kind, all three pages,
         // two instances of the kind side by side with their own ids and
         // their own words, validated as the document the wire carries.
         foreach (var page in Enum.GetValues<PanelPage>())
@@ -469,5 +486,60 @@ public class PanelLayoutTests
             new PageLayout([Sample(TileKind.Clock, "clock")]));
         Assert.Equal(Shape(defaults.Home),
             Shape(roaming.WithPage(PanelPage.Controls, reset.Controls).Home));
+    }
+
+    [Fact]
+    public void TheGpuAndAppVolumeCardsAreTheSharedContract()
+    {
+        // The exact limits, first sizes and words the phone carries, so
+        // a card added on either side is the same card.
+        Assert.Equal(new TileLimits(10, 8, 48, 24), PanelLayoutRules.Limits(TileKind.Gpu));
+        Assert.Equal(new TileLimits(14, 10, 48, 24),
+            PanelLayoutRules.Limits(TileKind.AppVolume));
+        Assert.Equal((16, 11), PanelLayoutRules.DefaultSize(TileKind.Gpu));
+        Assert.Equal((20, 13), PanelLayoutRules.DefaultSize(TileKind.AppVolume));
+        var gpu = new PanelTile("g", TileKind.Gpu, new(0, 0, 16, 11));
+        var mixer = new PanelTile("m", TileKind.AppVolume, new(16, 0, 20, 13));
+        Assert.Equal("GPU", PanelLayoutRules.Title(gpu));
+        Assert.Equal("Graphics", PanelLayoutRules.Subtitle(gpu));
+        Assert.Equal("App volume", PanelLayoutRules.Title(mixer));
+        Assert.Equal("Per-app mixer", PanelLayoutRules.Subtitle(mixer));
+
+        // Built-in cards like the rest: no config of their own, the two
+        // overrides every kind may wear, and nothing smuggled in beside.
+        Assert.NotNull(PanelLayoutRules.ValidTile(gpu with
+        {
+            Config = new TileConfig { TitleOverride = "RTX", SubtitleOverride = "Game" },
+        }));
+        Assert.NotNull(PanelLayoutRules.ValidTile(mixer));
+        Assert.Null(PanelLayoutRules.ValidTile(gpu with
+        {
+            Config = new TileConfig { Note = "smuggled" },
+        }));
+        Assert.Null(PanelLayoutRules.ValidTile(mixer with
+        {
+            Config = new TileConfig { AppId = PanelConfigTests.AppId, AppLabel = "OBS" },
+        }));
+        Assert.Null(PanelLayoutRules.ValidTile(
+            new PanelTile("g", TileKind.Gpu, new(0, 0, 9, 11))));
+        Assert.Null(PanelLayoutRules.ValidTile(
+            new PanelTile("m", TileKind.AppVolume, new(0, 0, 20, 9))));
+
+        // GPU utilization has a real whole and a real minute of history,
+        // so its stat wears every style CPU does.
+        Assert.Equal("GPU", PanelLayoutRules.StatLabel(StatMetric.Gpu));
+        Assert.Equal(
+            [StatStyle.Number, StatStyle.Meter, StatStyle.Graph],
+            PanelLayoutRules.StatStyles(StatMetric.Gpu));
+        foreach (var style in PanelLayoutRules.StatStyles(StatMetric.Gpu))
+        {
+            Assert.NotNull(PanelLayoutRules.ValidTile(new PanelTile(
+                "s", TileKind.Stat, new(0, 0, 11, 11),
+                new TileConfig { Stat = StatMetric.Gpu, Style = style })));
+        }
+
+        Assert.Null(PanelLayoutRules.ValidTile(new PanelTile(
+            "s", TileKind.Stat, new(0, 0, 11, 11),
+            new TileConfig { Stat = StatMetric.Gpu, Drive = "C:" })));
     }
 }

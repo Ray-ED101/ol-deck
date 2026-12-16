@@ -1,0 +1,61 @@
+<Application
+  x:Class="RayedDeck.Agent.App"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  RequestedTheme="Dark">
+  <!-- The agent's only XAML. Every window is C# (DeckUi.cs is the visual
+       language); this file exists for the Fluent control resources, the
+       dark theme the phone panel already wears, and the panel's blue as
+       the accent, so a stock checkbox or slider cannot arrive in the
+       PC's own accent colour beside it. The light and dark steps are
+       the same blue a shade apart, not a second palette: Fluent's dark
+       controls read the light steps, and they should still read as
+       #2997ff. -->
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+      </ResourceDictionary.MergedDictionaries>
+      <Color x:Key="SystemAccentColor">#2997FF</Color>
+      <Color x:Key="SystemAccentColorLight1">#339CFF</Color>
+      <Color x:Key="SystemAccentColorLight2">#3EA3FF</Color>
+      <Color x:Key="SystemAccentColorLight3">#66B5FF</Color>
+      <Color x:Key="SystemAccentColorDark1">#1F86E6</Color>
+      <Color x:Key="SystemAccentColorDark2">#1773C7</Color>
+      <Color x:Key="SystemAccentColorDark3">#0F5C9E</Color>
+      <FontFamily x:Key="ContentControlThemeFontFamily">Segoe UI Variable Text, Segoe UI</FontFamily>
+      <!-- Curved corners for the pieces no C# creates: dropdown and
+           list items, flyouts, tooltips, scrollbars, the colour
+           picker. Controls DeckUi makes say their own radius; these
+           theme resources keep the rest of Windows' templates on the
+           same scale instead of Fluent's stock four units, which read
+           as sharp rectangles on the real PC. -->
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <CornerRadius x:Key="ControlCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
+          <CornerRadius x:Key="ListViewItemCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="GridViewItemCornerRadius">12</CornerRadius>
+          <CornerRadius x:Key="ComboBoxItemCornerRadius">8</CornerRadius>
+          <CornerRadius x:Key="ComboBoxDropDownButtonBackgroundCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="ComboBoxHiglightBorderCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="ScrollBarCornerRadius">6</CornerRadius>
+          <CornerRadius x:Key="ColorPickerSliderCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="HyperlinkFocusRectCornerRadius">8</CornerRadius>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Default">
+          <CornerRadius x:Key="ControlCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
+          <CornerRadius x:Key="ListViewItemCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="GridViewItemCornerRadius">12</CornerRadius>
+          <CornerRadius x:Key="ComboBoxItemCornerRadius">8</CornerRadius>
+          <CornerRadius x:Key="ComboBoxDropDownButtonBackgroundCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="ComboBoxHiglightBorderCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="ScrollBarCornerRadius">6</CornerRadius>
+          <CornerRadius x:Key="ColorPickerSliderCornerRadius">10</CornerRadius>
+          <CornerRadius x:Key="HyperlinkFocusRectCornerRadius">8</CornerRadius>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

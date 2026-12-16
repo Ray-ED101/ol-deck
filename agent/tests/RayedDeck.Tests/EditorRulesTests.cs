@@ -123,9 +123,9 @@ public class EditorRulesTests
     public void ARoomyEditorKeepsItsComfortableColumns()
     {
         var (library, canvas, inspector) = WindowLayout.EditorColumns(1280);
-        Assert.Equal(284, library);
-        Assert.Equal(344, inspector);
-        Assert.Equal(1280 - 16 - 284 - 344, canvas);
+        Assert.Equal(232, library);
+        Assert.Equal(280, inspector);
+        Assert.Equal(1280 - 16 - 232 - 280, canvas);
     }
 
     [Fact]
@@ -156,12 +156,14 @@ public class EditorRulesTests
         Assert.Equal(["System", "Home", "Controls"],
             Enum.GetValues<PanelPage>().Select(EditorPages.Name));
         Assert.Equal("Controls", PanelPage.Controls.ToString());
-        // The three 80-wide buttons and their two 8-wide gaps fit the
-        // library column at the editor's minimum width, inside its
-        // margins; narrower than that the row wraps whole buttons.
-        var (library, _, _) = WindowLayout.EditorColumns(WindowLayout.MinimumEditorWidth);
-        Assert.True(80 * 3 + 8 * 2 <= library - 24,
-            $"the page row needs 256 of the library's {library - 24}");
+        // The pages are a segmented row over the canvas now, not
+        // buttons squeezed into the library: at the minimum width
+        // the canvas still holds the three core pages whole, and
+        // extra pages scroll sideways rather than wrapping or
+        // cutting a label.
+        var (_, canvas, _) = WindowLayout.EditorColumns(WindowLayout.MinimumEditorWidth);
+        Assert.True(80 * 3 + 8 * 2 <= canvas,
+            $"the page row needs 256 of the canvas's {canvas}");
     }
 
     [Fact]
@@ -169,6 +171,6 @@ public class EditorRulesTests
     {
         Assert.All(PanelLayoutRules.BuiltInKinds, kind =>
             Assert.Equal(TileLibraryCategory.Cards, TileLibrary.CategoryFor(kind)));
-        Assert.Equal(12, PanelLayoutRules.BuiltInKinds.Count);
+        Assert.Equal(16, PanelLayoutRules.BuiltInKinds.Count);
     }
 }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using Microsoft.Win32;
 using RayedDeck.Core;
 
 namespace RayedDeck.Agent;
@@ -8,12 +9,42 @@ namespace RayedDeck.Agent;
 /// <summary>Point-in-time machine facts that do not need sampling history.</summary>
 internal static class WindowsSystem
 {
+    private static readonly Lazy<string?> ProcessorName = new(ReadCpuName);
+
+    /// <summary>The processor's real name as Windows names it, read
+    /// once — a processor does not change while the agent runs — from
+    /// the registry's own processor description and cleaned in Core.
+    /// Null where Windows gives no name or will not be read, which
+    /// costs this field alone.</summary>
+    public static string? CpuName() => ProcessorName.Value;
+
+    private static string? ReadCpuName()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(
+                @"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            return HardwareNames.CleanCpuName(
+                key?.GetValue("ProcessorNameString") as string);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                       or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
     public static MemoryState Memory() =>
         Native.TryGetMemory(out var total, out var used)
             ? new MemoryState(total, used)
             : new MemoryState(0, 0);
 
-    public static IReadOnlyList<DiskState> Disks()
+    /// <summary>The fixed drives, asked on every poll as v0.7.0 asked
+    /// them (v0.7.1 cached them for ten seconds to save CPU; that cut
+    /// is undone with the rest).</summary>
+    public static IReadOnlyList<DiskState> Disks() => ReadDisks();
+
+    private static IReadOnlyList<DiskState> ReadDisks()
     {
         var disks = new List<DiskState>();
         foreach (var drive in DriveInfo.GetDrives())

@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using RayedDeck.Core;
+
 namespace RayedDeck.Agent;
 
 /// <summary>
@@ -39,7 +42,22 @@ internal sealed class SingleInstance : IDisposable
     /// server starts, so a second launch always has someone to signal.</summary>
     public static SingleInstance? TryAcquire()
     {
-        var mutex = new Mutex(initiallyOwned: false, MutexName, out var created);
+        Mutex mutex;
+        bool created;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: false, MutexName, out created);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // The other executable, elevated: its mutex sits at high
+            // integrity and this process may not open it, which is
+            // itself the answer that an agent is running. The names
+            // are shared across both executables on purpose, so the
+            // two modes can never fight over the port or the layouts.
+            return null;
+        }
+
         if (!created)
         {
             mutex.Dispose();
@@ -132,15 +150,60 @@ internal sealed class SingleInstance : IDisposable
         }
     }
 
-    private static bool IsRunning()
+    /// <summary>Which mode the running copy is, from its token's
+    /// integrity, or null where Windows will not read it. Never its
+    /// file name: the ordinary executable run as administrator is
+    /// admin mode, and the name said otherwise — which is how a
+    /// second launch could be told the wrong copy was serving. The
+    /// names below only find the process; the mutex above is the
+    /// protection, not this.</summary>
+    public static bool? RunningAdmin()
     {
-        if (!Mutex.TryOpenExisting(MutexName, out var mutex))
+        var session = Process.GetCurrentProcess().SessionId;
+        foreach (var name in new[] { "ol-DeckAgent-Admin", "ol-DeckAgent" })
         {
-            return false;
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.Id != Environment.ProcessId
+                            && process.SessionId == session)
+                        {
+                            return AppCloseRules.AdminFromIntegrity(
+                                Elevation.IntegrityOf(process.Id));
+                        }
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException
+                                                   or System.ComponentModel.Win32Exception)
+                    {
+                        // Gone mid-list; the mutex already answered.
+                    }
+                }
+            }
         }
 
-        mutex.Dispose();
-        return true;
+        return null;
+    }
+
+    private static bool IsRunning()
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting(MutexName, out var mutex))
+            {
+                return false;
+            }
+
+            mutex.Dispose();
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // An elevated copy's mutex, at high integrity.
+            return true;
+        }
     }
 
     /// <summary>Runs <paramref name="showWindow"/> (on a background thread;

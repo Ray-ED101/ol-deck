@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-
 namespace RayedDeck.Agent;
 
 /// <summary>
@@ -12,11 +10,9 @@ namespace RayedDeck.Agent;
 /// two collections before a reading means anything, so creation collects the
 /// baseline and the first real read happens a sampling interval later.
 /// </summary>
-internal sealed partial class ProcessorUtility : IDisposable
+internal sealed class ProcessorUtility : IDisposable
 {
     private const string CounterPath = @"\Processor Information(_Total)\% Processor Utility";
-    private const uint ErrorSuccess = 0;
-    private const uint FormatDouble = 0x00000200; // PDH_FMT_DOUBLE
 
     private IntPtr _query;
     private readonly IntPtr _counter;
@@ -34,15 +30,15 @@ internal sealed partial class ProcessorUtility : IDisposable
     {
         try
         {
-            if (PdhOpenQueryW(null, 0, out var query) != ErrorSuccess)
+            if (Pdh.PdhOpenQueryW(null, 0, out var query) != Pdh.Success)
             {
                 return null;
             }
 
-            if (PdhAddEnglishCounterW(query, CounterPath, 0, out var counter) != ErrorSuccess ||
-                PdhCollectQueryData(query) != ErrorSuccess)
+            if (Pdh.PdhAddEnglishCounterW(query, CounterPath, 0, out var counter) != Pdh.Success ||
+                Pdh.PdhCollectQueryData(query) != Pdh.Success)
             {
-                _ = PdhCloseQuery(query);
+                _ = Pdh.PdhCloseQuery(query);
                 return null;
             }
 
@@ -62,15 +58,13 @@ internal sealed partial class ProcessorUtility : IDisposable
     {
         utility = 0;
         if (_query == IntPtr.Zero ||
-            PdhCollectQueryData(_query) != ErrorSuccess ||
-            PdhGetFormattedCounterValue(_counter, FormatDouble, out _, out var value) != ErrorSuccess)
+            Pdh.PdhCollectQueryData(_query) != Pdh.Success ||
+            Pdh.PdhGetFormattedCounterValue(_counter, Pdh.FormatDouble, out _, out var value) != Pdh.Success)
         {
             return false;
         }
 
-        // PDH_CSTATUS_VALID_DATA (0) or PDH_CSTATUS_NEW_DATA (1); anything
-        // else means the number in the struct is not to be trusted.
-        if (value.Status is not (0 or 1) || !double.IsFinite(value.DoubleValue))
+        if (!Pdh.IsValid(value.Status) || !double.IsFinite(value.DoubleValue))
         {
             return false;
         }
@@ -84,35 +78,8 @@ internal sealed partial class ProcessorUtility : IDisposable
         if (_query != IntPtr.Zero)
         {
             // Closing the query also releases its counters.
-            _ = PdhCloseQuery(_query);
+            _ = Pdh.PdhCloseQuery(_query);
             _query = IntPtr.Zero;
         }
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FormattedValue
-    {
-        public uint Status;
-
-        // PDH_FMT_COUNTERVALUE's union; with PDH_FMT_DOUBLE only the double
-        // is read, and sequential layout puts it at the union's offset.
-        public double DoubleValue;
-    }
-
-    [LibraryImport("pdh.dll", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial uint PdhOpenQueryW(string? dataSource, nuint userData, out IntPtr query);
-
-    [LibraryImport("pdh.dll", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial uint PdhAddEnglishCounterW(
-        IntPtr query, string fullCounterPath, nuint userData, out IntPtr counter);
-
-    [LibraryImport("pdh.dll")]
-    private static partial uint PdhCollectQueryData(IntPtr query);
-
-    [LibraryImport("pdh.dll")]
-    private static partial uint PdhGetFormattedCounterValue(
-        IntPtr counter, uint format, out uint counterType, out FormattedValue value);
-
-    [LibraryImport("pdh.dll")]
-    private static partial uint PdhCloseQuery(IntPtr query);
 }

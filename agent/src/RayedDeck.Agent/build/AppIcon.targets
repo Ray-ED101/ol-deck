@@ -4,7 +4,7 @@
     geometry, no System.Drawing or fonts) because this repository is
     published as UTF-8 text only: a binary .ico cannot be committed. The
     inline task is compiled by MSBuild itself, so it works the same on
-    Windows and on the Linux CI cross-compile. The .ico lands in obj/ and
+    the Windows build and in a Linux C# compile check. The .ico lands in obj/ and
     is never part of the source tree.
   -->
   <UsingTask TaskName="GenerateAppIcon"

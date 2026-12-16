@@ -42,7 +42,7 @@ internal static partial class AudioVolume
     /// ("Speakers (Realtek(R) Audio)", a headset's name, ...), cleaned in
     /// Core. Null on any failure at all: no store, no such property, a
     /// value that is not a string, or nothing printable in it.</summary>
-    private static string? FriendlyName(IMMDevice device)
+    internal static string? FriendlyName(IMMDevice device)
     {
         IPropertyStore? store = null;
         try
@@ -91,7 +91,7 @@ internal static partial class AudioVolume
     [LibraryImport("ole32.dll")]
     private static partial int PropVariantClear(ref PropVariant value);
 
-    private static int ToLevel(float scalar) =>
+    internal static int ToLevel(float scalar) =>
         (int)Math.Round(Math.Clamp(scalar, 0f, 1f) * 100);
 
     private static T? TryWithEndpoint<T>(Func<IMMDevice, IAudioEndpointVolume, T> action) where T : class
@@ -103,11 +103,37 @@ internal static partial class AudioVolume
     private static bool? TryWithEndpoint(Func<IMMDevice, IAudioEndpointVolume, bool> action) =>
         (bool?)TryWithEndpointObject((d, v) => action(d, v));
 
-    private static object? TryWithEndpointObject(Func<IMMDevice, IAudioEndpointVolume, object?> action)
+    private static object? TryWithEndpointObject(Func<IMMDevice, IAudioEndpointVolume, object?> action) =>
+        TryWithDefaultDevice(device =>
+        {
+            object? endpointObject = null;
+            try
+            {
+                var iid = typeof(IAudioEndpointVolume).GUID;
+                Marshal.ThrowExceptionForHR(device.Activate(
+                    ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out endpointObject));
+                return action(device, (IAudioEndpointVolume)endpointObject);
+            }
+            finally
+            {
+                Release(endpointObject);
+            }
+        });
+
+    /// <summary>
+    /// The default render endpoint — eRender, eConsole: the speakers or
+    /// headphones in use — for one piece of work, created, used and
+    /// released on the caller's thread. The master volume and the
+    /// per-app sessions both come through here, so they can never be
+    /// reading different devices by construction, and a device change
+    /// is simply the next call's device. Null when there is no device
+    /// or Core Audio will not give one up; a COM failure inside the work
+    /// is null too, never the agent down.
+    /// </summary>
+    internal static T? TryWithDefaultDevice<T>(Func<IMMDevice, T?> action) where T : class
     {
         object? enumeratorObject = null;
         IMMDevice? device = null;
-        object? endpointObject = null;
         try
         {
             var clsid = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"); // MMDeviceEnumerator
@@ -115,11 +141,8 @@ internal static partial class AudioVolume
             enumeratorObject = Activator.CreateInstance(type);
             var enumerator = (IMMDeviceEnumerator)enumeratorObject!;
 
-            // eRender (0), eConsole (0): the speakers/headphones in use.
             Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 0, out device));
-            var iid = typeof(IAudioEndpointVolume).GUID;
-            Marshal.ThrowExceptionForHR(device.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out endpointObject));
-            return action(device, (IAudioEndpointVolume)endpointObject);
+            return device is null ? null : action(device);
         }
         catch (Exception ex) when (ex is COMException or InvalidCastException or PlatformNotSupportedException)
         {
@@ -127,13 +150,12 @@ internal static partial class AudioVolume
         }
         finally
         {
-            Release(endpointObject);
             Release(device);
             Release(enumeratorObject);
         }
     }
 
-    private static void Release(object? comObject)
+    internal static void Release(object? comObject)
     {
         if (comObject is not null && Marshal.IsComObject(comObject))
         {
@@ -150,7 +172,7 @@ internal static partial class AudioVolume
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMMDeviceEnumerator
 {
-    [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+    [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
     [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
     [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
     [PreserveSig] int RegisterEndpointNotificationCallback(IntPtr client);

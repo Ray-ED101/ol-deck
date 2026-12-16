@@ -229,7 +229,7 @@ public class PanelConfigTests
             Assert.False(Parse(json, out _));
         }
 
-        Refused(j => Tile(j, "home", 0)["kind"] = "GPU");
+        Refused(j => Tile(j, "home", 0)["kind"] = "FAN_SPEED");
         Refused(j => Tile(j, "controls", 0)["actionId"] = @"C:\Windows\cmd.exe");
         Refused(j => Tile(j, "controls", 0)["actionId"] = "shutdown");
         Refused(j => Tile(j, "home", 3)["appId"] = AppId.ToUpperInvariant());
@@ -285,7 +285,7 @@ public class PanelConfigTests
         using var good = JsonDocument.Parse("""{"revision":2}""");
         Assert.True(PanelConfigCodec.TryParseAck(good.RootElement, out var ack, out _));
         Assert.Equal(2, ack);
-        Assert.Equal(256 * 1024, PanelConfigRules.MaxPayloadBytes);
+        Assert.Equal(1024 * 1024, PanelConfigRules.MaxPayloadBytes);
     }
 
     [Fact]
@@ -396,7 +396,7 @@ public class PanelConfigTests
     }
 
     [Fact]
-    public void ThreePhysicallyFullPagesAtEveryLimitFitThePayload()
+    public void EightPhysicallyFullPagesAtEveryLimitFitThePayload()
     {
         // The largest document the rules allow, not a typical panel.
         // 18 minimum 8 by 8 tiles a page is the most the 48 by 24 grid
@@ -418,7 +418,7 @@ public class PanelConfigTests
         {
             PageLayout Full(int first) => new(Enumerable.Range(0, 18).Select(i =>
                 new PanelTile(
-                    // A different escaped character per tile, so all 54
+                    // A different escaped character per tile, so all 144
                     // ids are unique at the full 64 characters.
                     new string((char)(0x4E00 + first + i), PanelLayoutRules.MaxTileIdLength),
                     kind,
@@ -427,10 +427,27 @@ public class PanelConfigTests
                     {
                         TitleOverride = AtLimit(PanelLayoutRules.MaxTitleOverrideLength),
                         SubtitleOverride = AtLimit(PanelLayoutRules.MaxSubtitleOverrideLength),
+                        // The v0.7.1 fields at their fullest too: three
+                        // colours, original icon colours, every element
+                        // moved as far as the contract allows.
+                        ThemeAccent = "#12ABEF",
+                        ThemeBackground = "#101820",
+                        ThemeText = "#F0F0F0",
+                        IconThemed = false,
+                        ElementOffsets = PanelLayoutRules.ElementsFor(kind)
+                            .Select(id => new ElementOffset(id, -900, 900, 3000, 3000)).ToList(),
                     })).ToList());
             return new PanelConfigDocument(
                 AtLimit(PanelConfigRules.MaxNameLength),
-                new PanelLayouts(Full(0), Full(18), Full(36)),
+                new PanelLayouts(Full(0), Full(18), Full(36))
+                {
+                    // Five extra pages, longest ids and names, as full
+                    // as the core three.
+                    ExtraPages = Enumerable.Range(0, 5).Select(i => new ExtraPanelPage(
+                        $"page-{new string((char)('a' + i), 24)}",
+                        AtLimit(PanelLayoutRules.MaxPageNameLength),
+                        Full(54 + i * 18))).ToList(),
+                },
                 new PanelSettings
                 {
                     IdleDimMinutes = 15,
@@ -450,6 +467,7 @@ public class PanelConfigTests
                     CardCorners = "DEFAULT",
                     TextSize = "DEFAULT",
                     StartPage = "CONTROLS",
+                    StartPageId = $"page-{new string('a', 24)}",
                     ShowHeaderBattery = false,
                     ShowHeaderPcName = false,
                     ShowHeaderConnection = false,
@@ -457,16 +475,22 @@ public class PanelConfigTests
                     AlertThreshold = "NINETY_FIVE",
                     ShowClockDate = false,
                     ShowGitHubCi = false,
-                });
+                    PageCycleEnabled = false,
+                })
+            {
+                Phone = new PhoneDimensions(6000, 6000, 900),
+            };
         }
 
         static (int Put, int Get) Sizes(PanelConfigDocument document)
         {
             Assert.True(PanelConfigRules.TryValidate(document, out var safe, out var error),
                 error ?? string.Empty);
-            var pages = new[] { safe!.Layout.System, safe.Layout.Home, safe.Layout.Controls };
+            var pages = safe!.Layout.PageKeys
+                .Select(key => safe.Layout.Page(key)).ToList();
+            Assert.Equal(8, pages.Count);
             Assert.All(pages, page => Assert.Equal(18, page.Tiles.Count));
-            Assert.Equal(54, pages.SelectMany(page => page.Tiles)
+            Assert.Equal(144, pages.SelectMany(page => page.Tiles)
                 .Select(tile => tile.Id).Distinct().Count());
             var put = new JsonObject
             {
@@ -504,5 +528,47 @@ public class PanelConfigTests
         Assert.True(notes.Get > commands.Get,
             $"notes {notes.Get} bytes, commands {commands.Get}: "
             + "notes are no longer the worst case");
+    }
+
+    [Fact]
+    public void GpuAppVolumeAndTheGpuStatRoundTripByTheirWireNames()
+    {
+        var document = new PanelConfigDocument(
+            "Rayed",
+            PanelLayoutRules.Defaults().WithPage(PanelPage.System, new PageLayout(
+            [
+                new("system.gpu", TileKind.Gpu, new(0, 0, 16, 11),
+                    new TileConfig { TitleOverride = "RTX" }),
+                new("system.gpu-2", TileKind.Gpu, new(0, 13, 16, 11)),
+                new("system.mixer", TileKind.AppVolume, new(16, 0, 20, 13)),
+                new("system.gpu-stat", TileKind.Stat, new(36, 0, 11, 11),
+                    new TileConfig { Stat = StatMetric.Gpu, Style = StatStyle.Graph }),
+            ])),
+            new PanelSettings());
+        var json = PanelConfigCodec.ToJson(document);
+        Assert.Equal("GPU", Tile(json, "system", 0)["kind"]!.GetValue<string>());
+        Assert.Equal("GPU", Tile(json, "system", 1)["kind"]!.GetValue<string>());
+        Assert.Equal("APP_VOLUME", Tile(json, "system", 2)["kind"]!.GetValue<string>());
+        Assert.Equal("GPU", Tile(json, "system", 3)["stat"]!.GetValue<string>());
+        Assert.Equal("GRAPH", Tile(json, "system", 3)["style"]!.GetValue<string>());
+        Assert.True(Parse(json, out var parsed));
+        Assert.Equal(json.ToJsonString(), PanelConfigCodec.ToJson(parsed!).ToJsonString());
+        Assert.Equal("RTX",
+            PanelLayoutRules.Title(parsed!.Layout.System.Tile("system.gpu")!));
+
+        // An unknown kind or metric refuses the whole document, never
+        // the tile alone. That is the codec an older agent already runs,
+        // which is why a layout carrying these cards needs v0.7 on both
+        // sides: the older side says no to the document instead of
+        // silently dropping the new cards from it.
+        var futureKind = PanelConfigCodec.ToJson(document);
+        Tile(futureKind, "system", 0)["kind"] = "FAN_SPEED";
+        Assert.False(Parse(futureKind, out _));
+        var futureMetric = PanelConfigCodec.ToJson(document);
+        Tile(futureMetric, "system", 3)["stat"] = "TEMPERATURE";
+        Assert.False(Parse(futureMetric, out _));
+        var lower = PanelConfigCodec.ToJson(document);
+        Tile(lower, "system", 2)["kind"] = "app_volume";
+        Assert.False(Parse(lower, out _));
     }
 }

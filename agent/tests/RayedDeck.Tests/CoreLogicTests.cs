@@ -210,17 +210,25 @@ public class CoreLogicTests
             new MemoryState(17179869184, 10500000000),
             new NetworkState(6025000.0, 1200000.0, [1000.0, 2000.0], 23),
             [new DiskState("C:", "Windows", 500000000000, 182000000000)],
-            [new ProcessState("chrome", 12.3, 900000000)],
+            [new ProcessState("chrome", 12.3, 900000000, 41.2)],
             new VolumeState(true, 64, false, "Speakers (Realtek Audio)"),
             new MediaState(true, null, null, false, null, null, null, false),
             [new ActionState("chrome", true), new ActionState("premiere", false)],
             new ProcessRankings(
-                [new ProcessState("chrome", 12.3, 900000000)],
+                [new ProcessState("chrome", 12.3, 900000000, 41.2)],
                 [
-                    new ProcessState("Photoshop", 0.0, 2000000000),
-                    new ProcessState("chrome", 12.3, 900000000),
-                ]),
-            new MediaSessionsState("auto", null, []));
+                    new ProcessState("Photoshop", 0.0, 2000000000, 0.0),
+                    new ProcessState("chrome", 12.3, 900000000, 41.2),
+                ],
+                [new ProcessState("chrome", 12.3, 900000000, 41.2)]),
+            new MediaSessionsState("auto", null, []),
+            new GpuState(
+                true, "NVIDIA GeForce RTX 4070", 63.5, [10.0, 63.5], "3D",
+                4000000000, 12884901888, 500000000, 8589934592),
+            new AppAudioState(
+                true, "Speakers (Realtek Audio)",
+                [new AppAudioSessionState(
+                    "0123456789abcdef0123456789abcdef", "Spotify", 80, false, true)]));
 
         var json = JsonSerializer.Serialize(
             state, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -230,7 +238,10 @@ public class CoreLogicTests
         Assert.Equal(
             ["hostName", "uptimeSeconds", "cpuPercent", "cpuHistory", "memory", "network",
              "disks", "processes", "volume", "media", "actions",
-             "processRankings", "mediaSessions"],
+             "processRankings", "mediaSessions", "gpu", "appAudio",
+             "cpuTemperatureCelsius", "displays", "taskbarApps",
+             "windowsControls", "audioDevices", "pcApps", "cpuName",
+             "screenRecording", "agentAdmin"],
             root.EnumerateObject().Select(p => p.Name));
         Assert.Equal(17179869184, root.GetProperty("memory").GetProperty("totalBytes").GetInt64());
         Assert.Equal(6025000.0, root.GetProperty("network").GetProperty("downBytesPerSecond").GetDouble());
@@ -261,16 +272,18 @@ public class CoreLogicTests
             root.GetProperty("media").EnumerateObject().Select(p => p.Name));
         Assert.False(root.GetProperty("media").GetProperty("isPlaying").GetBoolean());
         Assert.True(root.GetProperty("actions")[0].GetProperty("available").GetBoolean());
-        // Appended after everything an older phone knows, cpu and ram
-        // only: no network or GPU field exists to be mistaken for data.
+        // Appended after everything an older phone knows, the GPU list
+        // after the two that were already there: still no network field
+        // to be mistaken for data.
         var rankings = root.GetProperty("processRankings");
-        Assert.Equal(["cpu", "ram"], rankings.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["cpu", "ram", "gpu"], rankings.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(41.2, rankings.GetProperty("gpu")[0].GetProperty("gpuPercent").GetDouble());
         Assert.Equal("chrome", rankings.GetProperty("cpu")[0].GetProperty("name").GetString());
         Assert.Equal(12.3, rankings.GetProperty("cpu")[0].GetProperty("cpuPercent").GetDouble());
         Assert.Equal("Photoshop", rankings.GetProperty("ram")[0].GetProperty("name").GetString());
         Assert.Equal(2000000000, rankings.GetProperty("ram")[0].GetProperty("memoryBytes").GetInt64());
         Assert.Equal(
-            ["name", "cpuPercent", "memoryBytes"],
+            ["name", "cpuPercent", "memoryBytes", "gpuPercent"],
             rankings.GetProperty("ram")[0].EnumerateObject().Select(p => p.Name));
 
         // Before the first process sample the field is an explicit null,
@@ -299,6 +312,54 @@ public class CoreLogicTests
         Assert.Equal(
             JsonValueKind.Null,
             unavailable.RootElement.GetProperty("mediaSessions").ValueKind);
+
+        // The GPU and the mixer, in the exact shared shape: the
+        // temperature the vendor library can measure (null here), no
+        // fan or clock it cannot,
+        // and a session row with no process id or path in it anywhere.
+        var gpu = root.GetProperty("gpu");
+        Assert.Equal(
+            ["available", "adapterName", "utilizationPercent", "history", "engineName",
+             "dedicatedUsedBytes", "dedicatedTotalBytes",
+             "sharedUsedBytes", "sharedTotalBytes", "temperatureCelsius"],
+            gpu.EnumerateObject().Select(p => p.Name));
+        Assert.True(gpu.GetProperty("available").GetBoolean());
+        Assert.Equal("NVIDIA GeForce RTX 4070", gpu.GetProperty("adapterName").GetString());
+        Assert.Equal(63.5, gpu.GetProperty("utilizationPercent").GetDouble());
+        Assert.Equal(2, gpu.GetProperty("history").GetArrayLength());
+        Assert.Equal("3D", gpu.GetProperty("engineName").GetString());
+        Assert.Equal(12884901888, gpu.GetProperty("dedicatedTotalBytes").GetInt64());
+        var appAudio = root.GetProperty("appAudio");
+        Assert.Equal(["available", "deviceName", "sessions"],
+            appAudio.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(
+            ["id", "name", "level", "muted", "active"],
+            appAudio.GetProperty("sessions")[0].EnumerateObject().Select(p => p.Name));
+        Assert.Equal(80, appAudio.GetProperty("sessions")[0].GetProperty("level").GetInt32());
+        Assert.True(appAudio.GetProperty("sessions")[0].GetProperty("active").GetBoolean());
+        // No trustworthy non-admin CPU sensor: an explicit null.
+        Assert.Equal(JsonValueKind.Null,
+            root.GetProperty("cpuTemperatureCelsius").ValueKind);
+        Assert.Equal(JsonValueKind.Null, gpu.GetProperty("temperatureCelsius").ValueKind);
+
+        // Unavailable is the objects with explicit nulls, not missing
+        // fields: a newer phone tells this PC from an older agent, whose
+        // absence is the shape's only null.
+        using var none = JsonDocument.Parse(JsonSerializer.Serialize(
+            state with
+            {
+                Gpu = new GpuState(false, null, null, [], null, null, null, null, null),
+                AppAudio = new AppAudioState(false, null, []),
+                ProcessRankings = state.ProcessRankings! with { Gpu = null },
+            },
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+        Assert.False(none.RootElement.GetProperty("gpu").GetProperty("available").GetBoolean());
+        Assert.Equal(JsonValueKind.Null,
+            none.RootElement.GetProperty("gpu").GetProperty("utilizationPercent").ValueKind);
+        Assert.Equal(0, none.RootElement.GetProperty("gpu").GetProperty("history").GetArrayLength());
+        Assert.False(none.RootElement.GetProperty("appAudio").GetProperty("available").GetBoolean());
+        Assert.Equal(JsonValueKind.Null,
+            none.RootElement.GetProperty("processRankings").GetProperty("gpu").ValueKind);
     }
     [Fact]
     public void PlayingTimelineAndMissingPingSerializeAsTheContract()

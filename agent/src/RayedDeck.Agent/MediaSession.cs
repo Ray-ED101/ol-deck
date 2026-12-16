@@ -102,6 +102,13 @@ internal sealed class MediaSession
     private readonly MediaCache<Snapshot> _cache = new();
     private readonly MediaSessionIds _ids = new();
     private readonly MediaSessionSelector _selector = new();
+
+    // Windows' session manager, asked for once and held: RequestAsync
+    // is a broker round trip, and a poll a second was paying it to be
+    // handed the same manager. The sessions themselves are enumerated
+    // fresh every reading, exactly as before; a manager that stops
+    // answering is dropped and the next reading asks again.
+    private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private volatile Artwork? _artwork;
     private string? _artworkIdentity;
     private DateTimeOffset _artworkCheckedAt;
@@ -532,21 +539,30 @@ internal sealed class MediaSession
         IReadOnlyList<GlobalSystemMediaTransportControlsSession> enumerated;
         try
         {
-            manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            manager = _manager ??= await GlobalSystemMediaTransportControlsSessionManager
+                .RequestAsync();
             enumerated = manager.GetSessions();
         }
         catch (Exception)
         {
+            _manager = null;
             return new SessionsReading(false, 0, [], null);
         }
 
         var sources = enumerated.Select(SourceOf).ToList();
         var ids = _ids.Assign(sources);
+        // Every session asked at once, in enumeration order still:
+        // each answer is another program's broker round trip, and
+        // one at a time a slow app held up the ones behind it as
+        // well as itself — the media section's wall time was the
+        // sum of the PC's sessions rather than the slowest. Each
+        // keeps its own timeout and its own failure.
+        var read = await Task.WhenAll(enumerated.Select(
+            (session, i) => TryReadDetailsAsync(session, sources[i])));
         var sessions = new List<ListedSession>();
         for (var i = 0; i < enumerated.Count; i++)
         {
-            var details = await TryReadDetailsAsync(enumerated[i], sources[i]);
-            if (details is null || !details.Reading.HasUsableTrack)
+            if (read[i] is not { } details || !details.Reading.HasUsableTrack)
             {
                 continue;
             }
@@ -555,7 +571,7 @@ internal sealed class MediaSession
                 enumerated[i], new MediaSessionEntry(ids[i], details.Reading), details));
         }
 
-        var current = await TryReadCurrentAsync(manager);
+        var current = await TryReadCurrentAsync(manager, sources, sessions);
         return new SessionsReading(
             true,
             enumerated.Count,
@@ -569,7 +585,9 @@ internal sealed class MediaSession
     /// automatic selection already knows how to answer, never a failed
     /// enumeration.</summary>
     private static async Task<MediaSessionReading?> TryReadCurrentAsync(
-        GlobalSystemMediaTransportControlsSessionManager manager)
+        GlobalSystemMediaTransportControlsSessionManager manager,
+        IReadOnlyList<string> sources,
+        IReadOnlyList<ListedSession> sessions)
     {
         GlobalSystemMediaTransportControlsSession? current;
         try
@@ -586,7 +604,20 @@ internal sealed class MediaSession
             return null;
         }
 
-        var details = await TryReadDetailsAsync(current, SourceOf(current));
+        var source = SourceOf(current);
+        // The one session of its app is the session just read: its
+        // details are already in hand, and asking the broker again
+        // every poll bought the same track twice. Several sessions
+        // of one app still need the current one's own answers to be
+        // told apart, exactly as before.
+        if (sources.Count(s => s == source) == 1)
+        {
+            return sessions
+                .FirstOrDefault(s => s.Entry.Reading.SourceAppUserModelId == source)
+                ?.Entry.Reading;
+        }
+
+        var details = await TryReadDetailsAsync(current, source);
         return details?.Reading;
     }
 

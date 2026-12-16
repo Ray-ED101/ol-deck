@@ -7,7 +7,7 @@ using Microsoft.Build.Utilities;
 // Build-time MSBuild task (see AppIcon.targets); it is not part of the agent
 // assembly. The repository is published as UTF-8 text only, so a binary .ico
 // cannot be committed: the icon is drawn from pure geometry here and written
-// into obj/ on every build host, Linux CI included. No System.Drawing, no
+// into obj/ on every build host. No System.Drawing, no
 // fonts, no image libraries — the "ol." mark is three signed-distance shapes
 // (a ring, a capsule and a dot) on black, antialiased by distance.
 public sealed class GenerateAppIcon : Task

@@ -1,11 +1,17 @@
 namespace RayedDeck.Core;
 
+/// <summary>One sampled process, with the id that joins it to a GPU
+/// engine reading. The id exists only inside the agent; the grouped
+/// <see cref="ProcessState"/> the phone sees has no place for it.</summary>
+public sealed record ProcessSample(
+    int ProcessId, string Name, double CpuPercent, long MemoryBytes);
+
 /// <summary>
 /// Turns one row per sampled process into one row per app, the way Task
 /// Manager presents browsers and other multi-process apps instead of
-/// repeating chrome and brave down the list, and ranks those rows by CPU
-/// or by memory. Pure logic, kept out of the Windows sampler: the sampler
-/// still works out each process's CPU delta per PID, and only the
+/// repeating chrome and brave down the list, and ranks those rows by CPU,
+/// by memory or by GPU. Pure logic, kept out of the Windows sampler: the
+/// sampler still works out each process's CPU delta per PID, and only the
 /// resulting percents and memory are grouped here.
 /// </summary>
 public static class ProcessGrouping
@@ -23,26 +29,45 @@ public static class ProcessGrouping
     /// many sub-0.1% helpers still add up instead of vanishing one by one.
     /// </summary>
     public static IReadOnlyList<ProcessState> TopByApp(IEnumerable<ProcessState> sampled, int count) =>
-        count <= 0 ? [] : ByCpu(Group(sampled), count);
+        count <= 0 ? [] : ByCpu(Group(Plain(sampled), null), count);
 
     /// <summary>
-    /// Both rankings of one sample: the top <paramref name="count"/> apps
-    /// by CPU — the same list <see cref="TopByApp"/> returns — and the top
-    /// <paramref name="count"/> by summed memory, then CPU, then name.
-    /// The sample is grouped once and the two lists are orderings of those
-    /// same rows, so an app in both carries identical numbers, and a
+    /// The CPU and memory rankings of one sample with no GPU readings:
+    /// the GPU list and every row's GPU percent are null, because not
+    /// measured is not zero.
+    /// </summary>
+    public static ProcessRankings Rankings(IEnumerable<ProcessState> sampled, int count) =>
+        Rankings(Plain(sampled), null, count);
+
+    /// <summary>
+    /// Every ranking of one sample: the top <paramref name="count"/> apps
+    /// by CPU, the top <paramref name="count"/> by summed memory, and —
+    /// when <paramref name="gpu"/> holds a valid engine reading — the top
+    /// <paramref name="count"/> by GPU use on the adapter it names. The
+    /// sample is grouped once and the lists are orderings of those same
+    /// rows, so an app in any of them carries identical numbers, and a
     /// quiet app holding a great deal of memory can top the memory list
     /// without ever making the CPU one. Names are unique after grouping,
-    /// so the name tie-break makes both orders fully deterministic.
+    /// so the name tie-break makes every order fully deterministic.
+    ///
+    /// The GPU join is by process id into this sample, and only into it:
+    /// an engine instance for a process the sampler could not read CPU
+    /// and memory for — a protected one, or one that closed between the
+    /// two readings of the same tick — makes no row, because a row needs
+    /// all its numbers and none of them may be invented. That is the same
+    /// boundary the CPU and memory lists have always had, and it is why
+    /// the apps are not promised to add up to the adapter's figure, which
+    /// counts every process Windows reports.
     /// </summary>
-    public static ProcessRankings Rankings(IEnumerable<ProcessState> sampled, int count)
+    public static ProcessRankings Rankings(
+        IReadOnlyList<ProcessSample> sampled, GpuProcessReadings? gpu, int count)
     {
         if (count <= 0)
         {
-            return new ProcessRankings([], []);
+            return new ProcessRankings([], [], gpu is null ? null : []);
         }
 
-        var grouped = Group(sampled);
+        var grouped = Group(sampled, gpu);
         return new ProcessRankings(
             ByCpu(grouped, count),
             grouped
@@ -50,17 +75,42 @@ public static class ProcessGrouping
                 .ThenByDescending(p => p.CpuPercent)
                 .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(count)
-                .ToList());
+                .ToList(),
+            gpu is null
+                ? null
+                : grouped
+                    .OrderByDescending(p => p.GpuPercent ?? 0)
+                    .ThenByDescending(p => p.CpuPercent)
+                    .ThenByDescending(p => p.MemoryBytes)
+                    .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                    .Take(count)
+                    .ToList());
     }
 
-    private static List<ProcessState> Group(IEnumerable<ProcessState> sampled) =>
-        sampled
+    /// <summary>Rows with no process ids and no GPU readings to join, for
+    /// the plain CPU and memory shapes. The id is 0, which no engine
+    /// instance can name.</summary>
+    private static List<ProcessSample> Plain(IEnumerable<ProcessState> sampled) =>
+        sampled.Select(p => new ProcessSample(0, p.Name, p.CpuPercent, p.MemoryBytes)).ToList();
+
+    private static List<ProcessState> Group(
+        IReadOnlyList<ProcessSample> sampled, GpuProcessReadings? gpu)
+    {
+        // The engine list is deduped and split by process once for this
+        // sample, not once per app (see GpuAggregation.EnginesByProcess).
+        var byProcess = gpu is null ? null : GpuAggregation.EnginesByProcess(gpu);
+        return sampled
             .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(group => new ProcessState(
                 DisplayName(group),
                 Math.Round(CpuMath.ClampPercent(group.Sum(p => CpuMath.ClampPercent(p.CpuPercent))), 1),
-                group.Sum(p => Math.Max(0, p.MemoryBytes))))
+                group.Sum(p => Math.Max(0, p.MemoryBytes)),
+                byProcess is null
+                    ? null
+                    : GpuAggregation.AppPercent(
+                        byProcess, group.Select(p => p.ProcessId).ToHashSet())))
             .ToList();
+    }
 
     private static IReadOnlyList<ProcessState> ByCpu(List<ProcessState> grouped, int count) =>
         grouped
@@ -76,7 +126,7 @@ public static class ProcessGrouping
     /// order and OrderByDescending is stable, so a tie keeps the casing
     /// seen first.
     /// </summary>
-    private static string DisplayName(IEnumerable<ProcessState> group) =>
+    private static string DisplayName(IEnumerable<ProcessSample> group) =>
         group
             .GroupBy(p => p.Name, StringComparer.Ordinal)
             .OrderByDescending(casing => casing.Count())

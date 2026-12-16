@@ -176,6 +176,11 @@ public static class CommandRules
     /// a namespaced name, so it is the same id on every PC and every run —
     /// a tile synced from the phone names the same shortcut after an
     /// agent update — while still being opaque on the wire.</summary>
+    /// <summary>The one built-in whose state Windows can be asked
+    /// about afterwards: Game Bar's start/stop recording, whose tile
+    /// lights while a recording really runs.</summary>
+    public static string RecordingCommandId => BuiltinId("start-stop-recording");
+
     public static string BuiltinId(string name) =>
         Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes($"ol-deck:command:{name}:v1")))[..32];

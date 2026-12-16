@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using Microsoft.Win32;
 using RayedDeck.Core;
@@ -12,17 +13,47 @@ namespace RayedDeck.Agent;
 /// supplies no path or arguments. Availability is what was actually found
 /// here, re-checked every minute, never an assumption that a PC must have
 /// an app because Windows usually ships it.
+///
+/// An app action toggles now, through the shared snapshot and graceful
+/// close every app tile uses (see <see cref="AppProcesses"/>). The
+/// ordinary programs are their resolved executable's process. The
+/// special cases are said as they are: Files is File Explorer's
+/// folder windows alone, never the shell; Settings, Calculator and
+/// Notepad are their window, because a Store or system app's process
+/// may linger suspended after the window goes and a lingering process
+/// is not an open app; Task Manager is its process, tray included,
+/// and a close Windows will not take from an unelevated agent is an
+/// honest refusal. Where a running state cannot be read reliably —
+/// the app is not here, its program is not where Windows keeps it, a
+/// process of its name will not give up its image — it is null, the
+/// tile stays unlit, and a tap still opens the app.
 /// </summary>
-internal sealed class ShortcutLauncher
+internal sealed class ShortcutLauncher(AppProcesses processes)
 {
     private static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(1);
     private readonly object _gate = new();
     private Dictionary<string, string?> _resolved = [];
     private DateTimeOffset _resolvedAt = DateTimeOffset.MinValue;
 
-    /// <summary>Availability of every action, in protocol order.</summary>
-    public IReadOnlyList<ActionState> States() =>
-        DeckActions.All.Select(id => new ActionState(id, IsAvailable(id))).ToList();
+    /// <summary>Availability of every action, in protocol order, with
+    /// an app's real running state from the one shared snapshot. A
+    /// snapshot that could not be taken costs the running states
+    /// alone, said as null; availability is still what this PC has.</summary>
+    public IReadOnlyList<ActionState> States() => States(processes.Current());
+
+    /// <summary>The same, from the one snapshot a state poll already
+    /// took: the poll's sections can run past the snapshot's two
+    /// seconds between here and the taskbar, and asking the cache
+    /// again then enumerated every process and window a second or
+    /// third time inside one poll.</summary>
+    public IReadOnlyList<ActionState> States(ProcessSnapshot? snapshot)
+    {
+        return DeckActions.All.Select(id => new ActionState(
+            id, IsAvailable(id),
+            snapshot is not null && DeckActions.IsApp(id)
+                ? Presence(id, snapshot)?.Running
+                : null)).ToList();
+    }
 
     public bool IsAvailable(string id) => id switch
     {
@@ -39,63 +70,241 @@ internal sealed class ShortcutLauncher
         _ => Resolve(id) is not null,
     };
 
-    /// <summary>Runs a known, available action and returns a short message.</summary>
-    public string Run(string id)
+    /// <summary>Runs a known, available action. A control of the PC
+    /// does exactly what it did, with no running state beside it; an
+    /// app opens, or closes gracefully where it is really running,
+    /// and the answer carries its state read back. A refused close is
+    /// the response itself, still running said plainly, as a refused
+    /// media control is.</summary>
+    public ActionResponse Run(string id)
     {
-        switch (id)
+        if (DeckActions.IsApp(id))
         {
-            case DeckActions.LockPc:
-                if (!Native.LockWorkStation())
-                {
-                    throw new InvalidOperationException("Windows refused to lock the PC.");
-                }
+            return processes.Serialized(() => ToggleApp(id));
+        }
 
-                return "PC locked.";
-            case DeckActions.SleepPc:
-                if (!Native.TrySleep())
-                {
-                    throw new InvalidOperationException("Windows refused to sleep the PC.");
-                }
+        var message = id switch
+        {
+            DeckActions.LockPc => Native.LockWorkStation()
+                ? "PC locked."
+                : throw new InvalidOperationException("Windows refused to lock the PC."),
+            // Only reached on wake, by which time the phone has long
+            // since seen the agent go away; see Native.TrySleep.
+            DeckActions.SleepPc => Native.TrySleep()
+                ? "PC slept."
+                : throw new InvalidOperationException("Windows refused to sleep the PC."),
+            DeckActions.DisplayOff => DisplayOff(),
+            DeckActions.MuteVolume => AudioVolume.ToggleMute() switch
+            {
+                true => "Muted.",
+                false => "Unmuted.",
+                null => throw new InvalidOperationException(
+                    "No audio output device is available."),
+            },
+            // Never run from here: a media control has to reach the
+            // selected session, which only the media session knows,
+            // and the server routes these to it. A global key pressed
+            // from the launcher would land on whichever app Windows
+            // fancies.
+            _ => throw new InvalidOperationException(
+                "Media controls are run by the media session."),
+        };
+        return new ActionResponse(true, message);
 
-                // Only reached on wake, by which time the phone has long
-                // since seen the agent go away; see Native.TrySleep.
-                return "PC slept.";
-            case DeckActions.DisplayOff:
-                Native.TurnDisplayOff();
-                return "Display off.";
-            case DeckActions.Settings:
-                Launch("ms-settings:");
-                return "Settings opened.";
-            case DeckActions.MuteVolume:
-                return AudioVolume.ToggleMute() switch
-                {
-                    true => "Muted.",
-                    false => "Unmuted.",
-                    null => throw new InvalidOperationException("No audio output device is available."),
-                };
-            case DeckActions.MediaPrevious or DeckActions.MediaPlayPause or DeckActions.MediaNext:
-                // Never run from here: a media control has to reach the
-                // selected session, which only the media session knows,
-                // and the server routes these to it. A global key pressed
-                // from the launcher would land on whichever app Windows
-                // fancies.
-                throw new InvalidOperationException(
-                    "Media controls are run by the media session.");
-            default:
-                var path = Resolve(id)
-                    ?? throw new InvalidOperationException("That app is not installed on this PC.");
-                Launch(path);
-                return "Opened.";
+        static string DisplayOff()
+        {
+            Native.TurnDisplayOff();
+            return "Display off.";
         }
     }
 
-    private static void Launch(string fileName)
+    private ActionResponse ToggleApp(string id)
     {
+        var label = DeckActions.TileAction(id)?.Title ?? "That app";
+        var presence = processes.Fresh() is { } snapshot ? Presence(id, snapshot) : null;
+        if (presence?.Running == true)
+        {
+            var close = processes.Close(presence.Windows,
+                fresh => Presence(id, fresh)?.Running);
+            processes.Invalidate();
+            return close.Status == GracefulClose.Closed
+                ? new ActionResponse(true, $"{label} closed.", false)
+                : new ActionResponse(
+                    false, AppProcesses.RefusedMessage(label, close), true);
+        }
+
+        // Not running, or not reliably readable: either way a tap
+        // opens the app, which is what the tile always did. Settings
+        // is the scheme Windows ships; the rest are what was resolved
+        // on this PC, Calculator's own scheme included.
+        var before = presence?.Candidates?.Select(c => c.Handle).ToList() ?? [];
+        Launch(id, id == DeckActions.Settings
+            ? "ms-settings:"
+            : Resolve(id)
+              ?? throw new InvalidOperationException("That app is not installed on this PC."));
+        // Its real window waited for and brought to the front, a
+        // Store frame and an Explorer folder included, then its state
+        // as that same snapshot read it; a slow cold start may show
+        // no window in the bounded wait, and the next state corrects
+        // the running truth either way.
+        var launched = processes.ActivateAfterLaunch(
+            before, fresh => Presence(id, fresh));
+        return new ActionResponse(true,
+            AppProcesses.OpenedMessage(label, launched.Activation),
+            launched.Presence?.Running);
+    }
+
+    /// <summary>One fixed app as a snapshot finds it, or null where
+    /// the app is not here to be found. The image rules are fixed and
+    /// agent-side: a resolved executable exactly, or the places
+    /// Windows itself keeps a system or Store app, so a same-named
+    /// program of somebody else's never speaks for it.</summary>
+    private AppPresence? Presence(string id, ProcessSnapshot snapshot)
+    {
+        switch (id)
+        {
+            case DeckActions.Settings:
+                // The scheme always opens something, but the running
+                // state is only claimed where the Settings program is
+                // where Windows keeps it, and only its window counts.
+                return Existing(Path.Combine(
+                        Windows, "ImmersiveControlPanel", "SystemSettings.exe")) is { } settings
+                    ? snapshot.Presence(["SystemSettings"],
+                        image => image.Equals(settings, StringComparison.OrdinalIgnoreCase),
+                        windowOnly: true)
+                    : null;
+            case DeckActions.Calculator:
+                return Resolve(id) is null
+                    ? null
+                    : snapshot.Presence(["CalculatorApp", "Calculator"],
+                        image => InPackage(image, "Microsoft.WindowsCalculator_")
+                            && (Path.GetFileName(image).Equals(
+                                    "CalculatorApp.exe", StringComparison.OrdinalIgnoreCase)
+                                || Path.GetFileName(image).Equals(
+                                    "Calculator.exe", StringComparison.OrdinalIgnoreCase)),
+                        windowOnly: true);
+            case DeckActions.Notepad:
+                // One tile, three Notepads: the classic system copy,
+                // the Store package the system copy or the per-user
+                // alias may be routed to, and the resolved file where
+                // it is a real one. The alias itself is never a running
+                // process's image, so it proves nothing either way.
+                return Resolve(id) is not { } notepad
+                    ? null
+                    : snapshot.Presence(["notepad"],
+                        image => image.Equals(notepad, StringComparison.OrdinalIgnoreCase)
+                            || image.Equals(Path.Combine(Windows, "System32", "notepad.exe"),
+                                StringComparison.OrdinalIgnoreCase)
+                            || image.Equals(Path.Combine(Windows, "notepad.exe"),
+                                StringComparison.OrdinalIgnoreCase)
+                            || (InPackage(image, "Microsoft.WindowsNotepad_")
+                                && Path.GetFileName(image).Equals(
+                                    "Notepad.exe", StringComparison.OrdinalIgnoreCase)),
+                        windowOnly: true);
+            default:
+                return Resolve(id) is { } target ? snapshot.Target(target) : null;
+        }
+    }
+
+    /// <summary>Whether an image is inside one named Store package's
+    /// folder. The package folder carries its version and publisher
+    /// after the name, which is why this is a prefix and not a path;
+    /// the folder itself is still Windows' own.</summary>
+    private static bool InPackage(string image, string package) =>
+        image.Contains($@"\WindowsApps\{package}", StringComparison.OrdinalIgnoreCase);
+
+    private void Launch(string id, string fileName)
+    {
+        var route = AgentModeRules.FixedShortcutRoute(
+            Elevation.IsAdmin, id,
+            File.Exists(fileName)
+                && fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+        if (route == AppLaunchRoute.Elevated)
+        {
+            LaunchTaskManager(fileName);
+            return;
+        }
+
+        if (route == AppLaunchRoute.DeElevated)
+        {
+            // A real program from the admin agent, with the person's
+            // own token: Explorer above all must never be elevated.
+            // A scheme below is the shell's to route in either mode.
+            var launch = Elevation.StartExecutable(fileName, string.Empty,
+                Path.GetDirectoryName(fileName) ?? string.Empty);
+            processes.NoteLaunch(
+                id, launch.Route, launch.Error, launch.ProcessId is not null);
+            if (launch.ProcessId is not { } processId)
+            {
+                throw new InvalidOperationException(
+                    "That app could not be opened safely without administrator "
+                    + "rights, so it was not opened with them.");
+            }
+
+            WindowActivator.AllowForeground(processId);
+            return;
+        }
+
         using var process = Process.Start(new ProcessStartInfo
         {
             FileName = fileName,
             UseShellExecute = true,
+            // Said out loud, though it is the default: no launcher
+            // here ever asks for a hidden or minimised window. The
+            // taskbar flash was the foreground lock, not a style.
+            WindowStyle = ProcessWindowStyle.Normal,
         });
+        // A scheme the shell routed may hand back no process at all;
+        // where there is one, it gets whatever foreground rights the
+        // agent really holds, for itself alone.
+        if (process is not null)
+        {
+            WindowActivator.AllowForeground(process.Id);
+        }
+    }
+
+    /// <summary>The fixed Task Manager from the admin agent, with the
+    /// agent's own rights: Windows auto-elevates this exact program
+    /// to high integrity from either mode, so this lends it nothing
+    /// it would not have taken, and it is what lets the same agent
+    /// bring its window forward and ask it gracefully to close. The
+    /// exact System32 file is proved again here, the fixed id named
+    /// it, and no argument exists to supply; anything else refuses
+    /// rather than starting elevated.</summary>
+    private void LaunchTaskManager(string fileName)
+    {
+        var taskManager = Path.Combine(Windows, "System32", "Taskmgr.exe");
+        if (!fileName.Equals(taskManager, StringComparison.OrdinalIgnoreCase)
+            || !File.Exists(taskManager))
+        {
+            processes.NoteLaunch(
+                DeckActions.TaskManager, AppLaunchRoute.Refuse, 0, started: false);
+            throw new InvalidOperationException(
+                "Task Manager is not where Windows keeps it, so it was not opened.");
+        }
+
+        int? processId;
+        try
+        {
+            processId = Elevation.StartWithOwnRights(
+                taskManager, string.Empty, Path.GetDirectoryName(taskManager) ?? string.Empty);
+        }
+        catch (Win32Exception ex)
+        {
+            processes.NoteLaunch(DeckActions.TaskManager, AppLaunchRoute.Elevated,
+                ex.NativeErrorCode, started: false);
+            throw new InvalidOperationException(
+                $"Windows would not open Task Manager (error {ex.NativeErrorCode}).");
+        }
+
+        processes.NoteLaunch(DeckActions.TaskManager, AppLaunchRoute.Elevated, 0,
+            processId is not null);
+        if (processId is not { } started)
+        {
+            throw new InvalidOperationException("Windows would not open Task Manager.");
+        }
+
+        WindowActivator.AllowForeground(started);
     }
 
     private string? Resolve(string id)

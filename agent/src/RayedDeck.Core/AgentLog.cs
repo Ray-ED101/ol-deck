@@ -229,7 +229,8 @@ public sealed record AgentDiagnostics(
     int CustomAppCount,
     bool AutoStartEnabled,
     NetworkCategory NetworkCategory,
-    IReadOnlyList<string> RecentLogLines)
+    IReadOnlyList<string> RecentLogLines,
+    LiveDiagnostics? Live = null)
 {
     /// <summary>The report as plain text for the clipboard. The two
     /// strings Windows supplied are redacted and flattened like a log
@@ -247,9 +248,17 @@ public sealed record AgentDiagnostics(
             $"PC apps: {CustomAppCount}",
             $"Start with Windows: {(AutoStartEnabled ? "on" : "off")}",
             $"Network category: {NetworkCategory}",
+        };
+        // Always, log or no log: the mode, the latest recording
+        // reading, the last close and the slow summary are the lines
+        // a report is copied for, and the real PC's log had lost
+        // every one of them to slow warnings.
+        lines.AddRange(DiagnosticsState.FormatLines(Live));
+        lines.AddRange(
+        [
             string.Empty,
             "Recent log (no codes, tokens, titles or paths are ever logged):",
-        };
+        ]);
         lines.AddRange(RecentLogLines.Count == 0 ? ["(empty)"] : RecentLogLines);
         return string.Join("\n", lines);
     }

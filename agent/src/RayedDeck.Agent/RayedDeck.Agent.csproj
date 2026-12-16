@@ -1,26 +1,51 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
-    <!-- 19041 = Windows 10 2004; the media-session WinRT API needs it. -->
+    <!-- 19041 = Windows 10 2004; the media-session WinRT API needs it.
+         SupportedOSPlatformVersion is left at the target framework's own
+         version on purpose: the agent cannot run on the older Windows 10
+         builds a WinUI template defaults to, and claiming it could would
+         only silence the platform warnings that say so. -->
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <!-- A real window, not a terminal. The window is code-only WPF: no
-         XAML files, because WPF markup compilation does not cross-compile
-         from Linux CI, while C# against the WPF references does (the
-         control templates are a string parsed at run time; see WpfUi.cs).
-         WinForms stays referenced only for the tray icon WPF does not
-         have, and System.Drawing for extracting the app and program
-         icons. The ASP.NET Core host runs behind the window. Project and
-         namespace names keep their v0.1 spelling; everything the user
-         sees is ol-DeckAgent. -->
+    <!-- A real window, not a terminal. The window is WinUI 3: one minimal
+         App.xaml for the Fluent resources, every window and dialog in C#
+         (see DeckUi.cs). WinUI tooling (the XAML compiler, mt.exe,
+         MakePri) is Windows-only, so this project builds and publishes on
+         Windows, locally or in CI; Core and its tests still run anywhere.
+         The tray icon is Shell_NotifyIcon by hand (TrayIcon.cs), because
+         WinUI has none, and System.Drawing has two users: extracting a
+         registered program's icon in the backend, and tinting an icon's
+         pixels in TilePreview, where WinUI's decoder is asynchronous
+         and a redraw cannot wait for it. The ASP.NET Core host
+         runs behind the window. Project and namespace names keep their
+         v0.1 spelling; everything the user sees is ol-DeckAgent. -->
     <OutputType>WinExe</OutputType>
-    <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
+    <UseWinUI>true</UseWinUI>
+    <!-- Unpackaged, self-contained folder, exactly the shape the WinUI
+         spike proved on Windows CI: no MSIX, no Windows App Runtime or
+         .NET install needed on the PC, and deliberately not single-file
+         (that adds temp extraction and startup/antivirus unknowns the
+         spike never proved). The whole folder is the agent; the
+         executable alone will not open. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Platforms>x64</Platforms>
     <AssemblyName>ol-DeckAgent</AssemblyName>
     <AssemblyTitle>ol-DeckAgent</AssemblyTitle>
     <Product>ol-DeckAgent</Product>
     <Description>Home-LAN companion agent for the ol. deck Android panel.</Description>
     <RootNamespace>RayedDeck.Agent</RootNamespace>
+    <!-- One codebase, two executables: this manifest is the non-admin
+         default, and -p:AgentFlavor=Admin below swaps in the
+         requireAdministrator one and the -Admin name. Nothing else
+         differs; the mode at run time is read from the token. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The agent has its own Main (Program.cs): the quit argument, the
+         single-instance claim and the server start all happen before any
+         window machinery, which the XAML-generated Main cannot do. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <!-- Required by the LibraryImport source generator; no unsafe code is written by hand. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- A windowed agent, not an IIS site: no web.config or static assets. -->
@@ -28,34 +53,27 @@
     <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     <!-- No trimming: COM and WinRT interop do not trim safely. -->
   </PropertyGroup>
-  <!-- The shipped agent is one self-contained executable that needs no
-       .NET install on the PC, and that is the project's business, not a
-       remembered command line: any publish for a runtime gets it, and
-       Properties/PublishProfiles/win-x64.pubxml names the runtime, the
-       configuration and the output folder, so
-       `dotnet publish src/RayedDeck.Agent -p:PublishProfile=win-x64`
-       is the whole release. A plain build has no runtime identifier and
-       is untouched, so tests, format and CI build exactly as before. -->
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
-    <SelfContained>true</SelfContained>
-    <PublishSingleFile>true</PublishSingleFile>
-    <!-- WPF carries native libraries (PresentationNative and friends);
-         without this a single-file publish leaves them beside the
-         executable instead of inside it, and the one file the user
-         downloads would not open. -->
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  <!-- The admin executable: the same agent whole, with the administrator
+       rights Windows asks for at launch. Clean between flavors, the way
+       the spike's CI did — and Clean alone is not enough, because the
+       Windows App SDK's merged manifest is in no FileWrites and
+       survives it, so build/AgentManifest.targets discards the other
+       flavor's and reads the finished executable back. -->
+  <PropertyGroup Condition="'$(AgentFlavor)' == 'Admin'">
+    <AssemblyName>ol-DeckAgent-Admin</AssemblyName>
+    <ApplicationManifest>app.admin.manifest</ApplicationManifest>
   </PropertyGroup>
-  <!-- With both desktop frameworks referenced, the SDK's implicit usings
-       would make half the type names ambiguous (Button, Color, Brush)
-       and UseWPF quietly drops System.IO and System.Net.Http, which the
-       server code relies on. So: no implicit UI namespaces at all —
-       every file says which framework it is written against — and the
-       two dropped namespaces put back. -->
+  <!-- The backend is written against the Web SDK's implicit usings, so
+       they stay. No UI namespace is implicit: every window file says
+       which framework it is written against, so WinUI's Button, Color
+       and Brush are never a guess. -->
   <ItemGroup>
-    <Using Remove="System.Drawing" />
-    <Using Remove="System.Windows.Forms" />
-    <Using Include="System.IO" />
-    <Using Include="System.Net.Http" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
+    <!-- Not part of the Windows targeting pack, and no longer carried in
+         by a desktop framework. Two users: CustomAppIconExtractor, for a
+         registered program's own icon, and TilePreview's duotone icon
+         tinting, which needs a synchronous decode in a redraw. -->
+    <PackageReference Include="System.Drawing.Common" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\RayedDeck.Core\RayedDeck.Core.csproj" />
@@ -65,6 +83,15 @@
     <Compile Remove="build\GenerateAppIcon.cs" />
     <None Include="build\GenerateAppIcon.cs" />
     <None Include="build\AppIcon.targets" />
+    <!-- Build-time manifest check; not part of the agent assembly. -->
+    <Compile Remove="build\AgentManifestTask.cs" />
+    <None Include="build\AgentManifestTask.cs" />
+    <None Include="build\AgentManifest.targets" />
   </ItemGroup>
   <Import Project="build\AppIcon.targets" />
+  <!-- The flavor's execution level really in the executable, or no
+       build: the Windows App SDK's merged manifest survives Clean and
+       is judged on timestamps alone, which shipped an Admin agent
+       with the non-admin manifest. See the targets file. -->
+  <Import Project="build\AgentManifest.targets" />
 </Project>

@@ -44,6 +44,12 @@ public sealed record PanelSettings
 
     public string StartPage { get; init; } = "HOME";
 
+    /// <summary>An extra page to start on, by id. Null, or an id no
+    /// extra page has any more, is <see cref="StartPage"/> — validation
+    /// clears a start page that was deleted rather than refusing the
+    /// panel it was deleted from.</summary>
+    public string? StartPageId { get; init; }
+
     public bool ShowHeaderBattery { get; init; } = true;
 
     public bool ShowHeaderPcName { get; init; } = true;
@@ -62,6 +68,11 @@ public sealed record PanelSettings
     public string WarningColour { get; init; } = "#FF9F0A";
 
     public string CriticalColour { get; init; } = "#FF453A";
+
+    /// <summary>Whether swiping past the last page wraps to the
+    /// first (and back). Absent in an old document is true, the
+    /// behaviour that document was written under.</summary>
+    public bool PageCycleEnabled { get; init; } = true;
 }
 
 /// <summary>One phone's whole panel as a document: the name in its header,
@@ -69,8 +80,17 @@ public sealed record PanelSettings
 /// editor trade, whole and revisioned (see <see cref="PanelConfigStore"/>),
 /// never a field at a time — so there is no state in which half an edit
 /// landed.</summary>
+/// <summary>The phone's actual landscape panel viewport, as it reports
+/// it, so the PC editor canvas can be that phone's shape rather than a
+/// generic one. Absent is unknown, and an invalid present object is
+/// treated as absent rather than refusing a whole document.</summary>
+public sealed record PhoneDimensions(int WidthPx, int HeightPx, int DensityDpi);
+
 public sealed record PanelConfigDocument(
-    string Name, PanelLayouts Layout, PanelSettings Settings);
+    string Name, PanelLayouts Layout, PanelSettings Settings)
+{
+    public PhoneDimensions? Phone { get; init; }
+}
 
 /// <summary>The synced document's bounds and choices: the phone's settings
 /// and customization rules, mirrored so the agent refuses exactly what the
@@ -81,16 +101,15 @@ public static class PanelConfigRules
 
     /// <summary>A config body past this is not read, and the bound both
     /// sides share. It is sized from the largest real document, not a
-    /// typical one: three physically full pages — 18 minimum tiles
-    /// each, the most the grid can hold — every bounded text at its
-    /// limit in characters the default JSON encoder must escape as
-    /// \uXXXX, the longest settings, and that document twice over,
-    /// synced beside pending, as the GET carries it. Duplicates and
-    /// cross-page cards cannot make it larger, because minimum notes
-    /// already pack a page tightest and carry the most text. That
-    /// worst case is tested to fit; 256 KiB is that room and still a
-    /// hard bound, counted as a body is read.</summary>
-    public const int MaxPayloadBytes = 256 * 1024;
+    /// typical one: eight physically full visible pages, whichever
+    /// core and extra pages they are, 18 minimum tiles each
+    /// — every bounded text at its limit in characters the default
+    /// JSON encoder must escape as \uXXXX, every element moved and
+    /// resized, the longest settings, and that document twice over,
+    /// synced beside pending, as the GET carries it. That worst case
+    /// is tested to fit; 1 MiB is that room and still a hard bound,
+    /// counted as a body is read.</summary>
+    public const int MaxPayloadBytes = 1024 * 1024;
 
     public const int MaxNameLength = 30;
 
@@ -264,6 +283,62 @@ public static class PanelConfigRules
             pages.Add(valid);
         }
 
+        var deleted = document.Layout.DeletedCorePages;
+        if (deleted.Any(key => !PanelLayoutRules.IsCorePageKey(key))
+            || deleted.Distinct(StringComparer.Ordinal).Count() != deleted.Count)
+        {
+            error = "Deleted core pages must be distinct System, Home or Controls keys.";
+            return false;
+        }
+
+        var coreNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, raw) in document.Layout.CorePageNames)
+        {
+            if (!PanelLayoutRules.IsCorePageKey(key)
+                || !PanelLayoutRules.TryCleanText(
+                    raw, PanelLayoutRules.MaxPageNameLength, out var clean)
+                || clean is null)
+            {
+                error = "A core page name is not a name this panel can show.";
+                return false;
+            }
+
+            coreNames[key] = clean;
+        }
+
+        if (document.Layout.ExtraPages.Count > PanelLayoutRules.MaxExtraPages
+            || document.Layout.ExtraPages.Select(page => page.Id)
+                .Distinct(StringComparer.Ordinal).Count()
+                != document.Layout.ExtraPages.Count)
+        {
+            error = "A panel has at most eight extra pages, each its own.";
+            return false;
+        }
+
+        var visible = PanelLayoutRules.CorePageKeys.Count - deleted.Count
+            + document.Layout.ExtraPages.Count;
+        if (visible < PanelLayoutRules.MinPages || visible > PanelLayoutRules.MaxPages)
+        {
+            error = "A panel has between one and eight visible pages.";
+            return false;
+        }
+
+        var extras = new List<ExtraPanelPage>();
+        foreach (var extra in document.Layout.ExtraPages)
+        {
+            if (!PanelLayoutRules.IsExtraPageId(extra.Id)
+                || !PanelLayoutRules.TryCleanText(
+                    extra.Name, PanelLayoutRules.MaxPageNameLength, out var pageName)
+                || pageName is null
+                || PanelLayoutRules.ValidPage(extra.Layout.Tiles) is not { } valid)
+            {
+                error = "An extra page is not a page this panel can show.";
+                return false;
+            }
+
+            extras.Add(new ExtraPanelPage(extra.Id, pageName, valid));
+        }
+
         if (ValidSettings(document.Settings) is not { } settings)
         {
             error = "The settings are not choices this panel offers.";
@@ -271,9 +346,49 @@ public static class PanelConfigRules
         }
 
         safe = new PanelConfigDocument(
-            name, new PanelLayouts(pages[0], pages[1], pages[2]), settings);
+            name,
+            new PanelLayouts(
+                deleted.Contains("system") ? new PageLayout([]) : pages[0],
+                deleted.Contains("home") ? new PageLayout([]) : pages[1],
+                deleted.Contains("controls") ? new PageLayout([]) : pages[2])
+            {
+                ExtraPages = extras,
+                DeletedCorePages = PanelLayoutRules.CorePageKeys
+                    .Where(deleted.Contains).ToList(),
+                CorePageNames = coreNames,
+            },
+            // A start page that was deleted falls back to the core
+            // start page, cleared here so no side has to remember to.
+            settings with
+            {
+                StartPageId = extras.Any(page => page.Id == settings.StartPageId)
+                    ? settings.StartPageId
+                    : null,
+            })
+        {
+            Phone = ValidPhone(document.Phone),
+        };
         return true;
     }
+
+    /// <summary>Phone dimensions inside the contract's bounds, or null:
+    /// width and height 320..6000 px, density 72..900 dpi. Invalid is
+    /// absent, never a refused document.</summary>
+    public static PhoneDimensions? ValidPhone(PhoneDimensions? phone) =>
+        phone is
+        {
+            WidthPx: >= 320 and <= 6000, HeightPx: >= 320 and <= 6000,
+            DensityDpi: >= 72 and <= 900
+        }
+            ? phone
+            : null;
+
+    /// <summary>The dimensions as the editor labels them, "2400x1080 ·
+    /// 440dpi", or the honest fallback words.</summary>
+    public static string PhoneLabel(PhoneDimensions? phone) =>
+        ValidPhone(phone) is { } valid
+            ? $"{valid.WidthPx}x{valid.HeightPx} \u00b7 {valid.DensityDpi}dpi"
+            : "Phone size unknown \u2014 generic landscape";
 
     private static PanelSettings? ValidSettings(PanelSettings settings)
     {
@@ -341,17 +456,31 @@ public static class PanelConfigCodec
             [TileKind.Storage] = "STORAGE",
             [TileKind.SystemNetwork] = "SYSTEM_NETWORK",
             [TileKind.Processes] = "PROCESSES",
+            [TileKind.Gpu] = "GPU",
+            [TileKind.AppVolume] = "APP_VOLUME",
             [TileKind.Action] = "ACTION",
             [TileKind.Stat] = "STAT",
             [TileKind.Note] = "NOTE",
             [TileKind.PcApp] = "PC_APP",
             [TileKind.Command] = "COMMAND",
+            [TileKind.Brightness] = "BRIGHTNESS",
+            [TileKind.TaskbarApp] = "TASKBAR_APP",
+            [TileKind.WindowsControl] = "WINDOWS_CONTROL",
+            [TileKind.BrightnessMixer] = "BRIGHTNESS_MIXER",
+        };
+
+    private static readonly IReadOnlyDictionary<SliderOrientation, string> OrientationNames =
+        new Dictionary<SliderOrientation, string>
+        {
+            [SliderOrientation.Horizontal] = "HORIZONTAL",
+            [SliderOrientation.Vertical] = "VERTICAL",
         };
 
     private static readonly IReadOnlyDictionary<StatMetric, string> MetricNames =
         new Dictionary<StatMetric, string>
         {
             [StatMetric.Cpu] = "CPU",
+            [StatMetric.Gpu] = "GPU",
             [StatMetric.Memory] = "MEMORY",
             [StatMetric.Network] = "NETWORK",
             [StatMetric.Ping] = "PING",
@@ -428,22 +557,83 @@ public static class PanelConfigCodec
         }
     }
 
-    public static JsonObject ToJson(PanelConfigDocument document) => new()
+    public static JsonObject ToJson(PanelConfigDocument document)
     {
-        ["version"] = PanelConfigRules.Version,
-        ["name"] = document.Name,
-        ["layout"] = new JsonObject
+        var json = new JsonObject
+        {
+            ["version"] = PanelConfigRules.Version,
+            ["name"] = document.Name,
+            ["layout"] = LayoutJson(document.Layout),
+            ["settings"] = SettingsJson(document.Settings),
+        };
+        if (PanelConfigRules.ValidPhone(document.Phone) is { } phone)
+        {
+            json["phone"] = new JsonObject
+            {
+                ["widthPx"] = phone.WidthPx,
+                ["heightPx"] = phone.HeightPx,
+                ["densityDpi"] = phone.DensityDpi,
+            };
+        }
+
+        return json;
+    }
+
+    private static JsonObject LayoutJson(PanelLayouts layout)
+    {
+        var json = new JsonObject
         {
             ["version"] = PanelLayoutRules.Version,
             ["pages"] = new JsonObject
             {
-                ["system"] = PageJson(document.Layout.System),
-                ["home"] = PageJson(document.Layout.Home),
-                ["controls"] = PageJson(document.Layout.Controls),
+                ["system"] = PageJson(layout.System),
+                ["home"] = PageJson(layout.Home),
+                ["controls"] = PageJson(layout.Controls),
             },
-        },
-        ["settings"] = SettingsJson(document.Settings),
-    };
+        };
+        if (layout.ExtraPages.Count > 0)
+        {
+            var extras = new JsonArray();
+            foreach (var page in layout.ExtraPages)
+            {
+                extras.Add(new JsonObject
+                {
+                    ["id"] = page.Id,
+                    ["name"] = page.Name,
+                    ["tiles"] = PageJson(page.Layout),
+                });
+            }
+
+            json["extraPages"] = extras;
+        }
+
+        if (layout.DeletedCorePages.Count > 0)
+        {
+            json["deletedCorePages"] = new JsonArray(
+                PanelLayoutRules.CorePageKeys
+                    .Where(layout.DeletedCorePages.Contains)
+                    .Select(key => (JsonNode)JsonValue.Create(key)).ToArray());
+        }
+
+        if (layout.CorePageNames.Count > 0)
+        {
+            var names = new JsonObject();
+            foreach (var key in PanelLayoutRules.CorePageKeys)
+            {
+                if (layout.CorePageNames.TryGetValue(key, out var name))
+                {
+                    names[key] = name;
+                }
+            }
+
+            if (names.Count > 0)
+            {
+                json["corePageNames"] = names;
+            }
+        }
+
+        return json;
+    }
 
     private static JsonArray PageJson(PageLayout layout)
     {
@@ -481,6 +671,14 @@ public static class PanelConfigCodec
             Put("commandId", config.CommandId);
             Put("commandLabel", config.CommandLabel);
             Put("commandDetail", config.CommandDetail);
+            Put("displayId", config.DisplayId);
+            Put("displayLabel", config.DisplayLabel);
+            Put("taskbarId", config.TaskbarId);
+            Put("taskbarLabel", config.TaskbarLabel);
+            Put("controlId", config.ControlId);
+            Put("sliderOrientation", config.SliderOrientation is { } orientation
+                ? OrientationNames[orientation]
+                : null);
             if (config.ShortcutIds.Count > 0)
             {
                 item["shortcutIds"] = Strings(config.ShortcutIds);
@@ -493,36 +691,100 @@ public static class PanelConfigCodec
                 item["shortcutLabels"] = Strings(config.ShortcutLabels);
             }
 
+            Put("themeAccent", PanelConfigRules.CleanColour(config.ThemeAccent));
+            Put("themeBackground", PanelConfigRules.CleanColour(config.ThemeBackground));
+            Put("themeText", PanelConfigRules.CleanColour(config.ThemeText));
+            if (!config.IconThemed)
+            {
+                item["iconThemed"] = false;
+            }
+
+            var shortcutLogos =
+                PanelLayoutRules.CanonicalShortcutLogoIds(config.ShortcutLogoIds);
+            if (shortcutLogos.Count > 0)
+            {
+                item["shortcutLogoIds"] = Strings(shortcutLogos);
+            }
+
+            var offsets = PanelLayoutRules.CanonicalOffsets(tile.Kind, config.ElementOffsets);
+            if (offsets.Count > 0)
+            {
+                var array = new JsonArray();
+                foreach (var offset in offsets)
+                {
+                    var entry = new JsonObject
+                    {
+                        ["id"] = offset.Id,
+                        ["x"] = offset.X,
+                        ["y"] = offset.Y,
+                    };
+                    // A default scale is absent, as the contract writes
+                    // it, so a tile only moved is the document it was.
+                    if (offset.ScaleX != PanelLayoutRules.DefaultElementScalePermille)
+                    {
+                        entry["scaleX"] = offset.ScaleX;
+                    }
+
+                    if (offset.ScaleY != PanelLayoutRules.DefaultElementScalePermille)
+                    {
+                        entry["scaleY"] = offset.ScaleY;
+                    }
+
+                    // The absolute pair whole or not at all; the
+                    // canonical form above has already said which.
+                    if (offset.WidthCellsCenti is { } widthCenti
+                        && offset.HeightCellsCenti is { } heightCenti)
+                    {
+                        entry["widthCellsCenti"] = widthCenti;
+                        entry["heightCellsCenti"] = heightCenti;
+                    }
+
+                    array.Add(entry);
+                }
+
+                item["elementOffsets"] = array;
+            }
+
             tiles.Add(item);
         }
 
         return tiles;
     }
 
-    private static JsonObject SettingsJson(PanelSettings settings) => new()
+    private static JsonObject SettingsJson(PanelSettings settings)
     {
-        ["idleDimMinutes"] = settings.IdleDimMinutes,
-        ["use24HourClock"] = settings.Use24HourClock,
-        ["showClockSeconds"] = settings.ShowClockSeconds,
-        ["controlIds"] = Strings(settings.ControlIds),
-        ["homeShortcutIds"] = Strings(settings.HomeShortcutIds),
-        ["githubRepo"] = settings.GithubRepo,
-        ["accent"] = settings.Accent,
-        ["customAccent"] = settings.CustomAccent,
-        ["theme"] = settings.Theme,
-        ["cardCorners"] = settings.CardCorners,
-        ["textSize"] = settings.TextSize,
-        ["startPage"] = settings.StartPage,
-        ["showHeaderBattery"] = settings.ShowHeaderBattery,
-        ["showHeaderPcName"] = settings.ShowHeaderPcName,
-        ["showHeaderConnection"] = settings.ShowHeaderConnection,
-        ["idleDimLevel"] = settings.IdleDimLevel,
-        ["alertThreshold"] = settings.AlertThreshold,
-        ["showClockDate"] = settings.ShowClockDate,
-        ["showGitHubCi"] = settings.ShowGitHubCi,
-        ["warningColour"] = settings.WarningColour,
-        ["criticalColour"] = settings.CriticalColour,
-    };
+        var json = new JsonObject
+        {
+            ["idleDimMinutes"] = settings.IdleDimMinutes,
+            ["use24HourClock"] = settings.Use24HourClock,
+            ["showClockSeconds"] = settings.ShowClockSeconds,
+            ["controlIds"] = Strings(settings.ControlIds),
+            ["homeShortcutIds"] = Strings(settings.HomeShortcutIds),
+            ["githubRepo"] = settings.GithubRepo,
+            ["accent"] = settings.Accent,
+            ["customAccent"] = settings.CustomAccent,
+            ["theme"] = settings.Theme,
+            ["cardCorners"] = settings.CardCorners,
+            ["textSize"] = settings.TextSize,
+            ["startPage"] = settings.StartPage,
+            ["showHeaderBattery"] = settings.ShowHeaderBattery,
+            ["showHeaderPcName"] = settings.ShowHeaderPcName,
+            ["showHeaderConnection"] = settings.ShowHeaderConnection,
+            ["idleDimLevel"] = settings.IdleDimLevel,
+            ["alertThreshold"] = settings.AlertThreshold,
+            ["showClockDate"] = settings.ShowClockDate,
+            ["showGitHubCi"] = settings.ShowGitHubCi,
+            ["warningColour"] = settings.WarningColour,
+            ["criticalColour"] = settings.CriticalColour,
+            ["pageCycleEnabled"] = settings.PageCycleEnabled,
+        };
+        if (settings.StartPageId is not null)
+        {
+            json["startPageId"] = settings.StartPageId;
+        }
+
+        return json;
+    }
 
     private static JsonArray Strings(IReadOnlyList<string> values)
     {
@@ -537,7 +799,8 @@ public static class PanelConfigCodec
 
     private static PanelConfigDocument ParseDocument(JsonElement element)
     {
-        var root = Fields(element, "The panel config", "version", "name", "layout", "settings");
+        var root = Fields(
+            element, "The panel config", "version", "name", "layout", "settings", "phone");
         if (Int(Required(root, "version", "The panel config"), "version")
             != PanelConfigRules.Version)
         {
@@ -545,7 +808,8 @@ public static class PanelConfigCodec
         }
 
         var layout = Fields(
-            Required(root, "layout", "The panel config"), "The layout", "version", "pages");
+            Required(root, "layout", "The panel config"), "The layout",
+            "version", "pages", "extraPages", "deletedCorePages", "corePageNames");
         if (Int(Required(layout, "version", "The layout"), "layout.version")
             != PanelLayoutRules.Version)
         {
@@ -560,8 +824,114 @@ public static class PanelConfigCodec
             new PanelLayouts(
                 ParsePage(Required(pages, "system", "The layout pages"), "system"),
                 ParsePage(Required(pages, "home", "The layout pages"), "home"),
-                ParsePage(Required(pages, "controls", "The layout pages"), "controls")),
-            ParseSettings(Required(root, "settings", "The panel config")));
+                ParsePage(Required(pages, "controls", "The layout pages"), "controls"))
+            {
+                ExtraPages = layout.TryGetValue("extraPages", out var extras)
+                    ? ParseExtraPages(extras)
+                    : [],
+                DeletedCorePages = layout.TryGetValue("deletedCorePages", out var deleted)
+                    ? ParseDeletedCorePages(deleted)
+                    : [],
+                CorePageNames = layout.TryGetValue("corePageNames", out var names)
+                    ? ParseCorePageNames(names)
+                    : new Dictionary<string, string>(StringComparer.Ordinal),
+            },
+            ParseSettings(Required(root, "settings", "The panel config")))
+        {
+            Phone = root.TryGetValue("phone", out var phone) ? ParsePhone(phone) : null,
+        };
+    }
+
+    /// <summary>The optional phone object, tolerant by contract: any
+    /// invalid present value — wrong shape, unknown or duplicate field,
+    /// mistyped or out-of-bounds number — is absent, never a refused
+    /// document.</summary>
+    private static PhoneDimensions? ParsePhone(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (property.Name is not ("widthPx" or "heightPx" or "densityDpi")
+                || !fields.TryAdd(property.Name, property.Value))
+            {
+                return null;
+            }
+        }
+
+        static bool Whole(
+            Dictionary<string, JsonElement> fields, string name, out int value)
+        {
+            value = 0;
+            return fields.TryGetValue(name, out var element)
+                && element.ValueKind == JsonValueKind.Number
+                && element.TryGetInt32(out value);
+        }
+
+        return Whole(fields, "widthPx", out var width)
+            && Whole(fields, "heightPx", out var height)
+            && Whole(fields, "densityDpi", out var density)
+                ? PanelConfigRules.ValidPhone(new PhoneDimensions(width, height, density))
+                : null;
+    }
+
+    /// <summary>Deleted core keys, strictly a list of strings;
+    /// which keys and duplicates are validation's refusal.</summary>
+    private static IReadOnlyList<string> ParseDeletedCorePages(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array
+            || element.GetArrayLength() > PanelLayoutRules.CorePageKeys.Count)
+        {
+            throw new Invalid("deletedCorePages must be a list of at most three pages.");
+        }
+
+        return element.EnumerateArray()
+            .Select(item => Text(item, "deletedCorePages")).ToList();
+    }
+
+    /// <summary>Core page names, strictly an object whose only keys
+    /// are the core pages; Fields refuses an unknown or duplicate
+    /// key, and validation applies the extra pages' name rules.</summary>
+    private static IReadOnlyDictionary<string, string> ParseCorePageNames(
+        JsonElement element)
+    {
+        var fields = Fields(
+            element, "The core page names", "system", "home", "controls");
+        return fields.ToDictionary(
+            pair => pair.Key,
+            pair => Text(pair.Value, $"corePageNames.{pair.Key}"),
+            StringComparer.Ordinal);
+    }
+
+    /// <summary>The optional extra pages, strictly: at most eight, each
+    /// exactly an id, a name and its tiles. Whether the id is an extra
+    /// page's, the name fits and the tiles are a page is validation's,
+    /// as everywhere.</summary>
+    private static IReadOnlyList<ExtraPanelPage> ParseExtraPages(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return [];
+        }
+
+        if (element.ValueKind != JsonValueKind.Array
+            || element.GetArrayLength() > PanelLayoutRules.MaxExtraPages)
+        {
+            throw new Invalid("extraPages must be a list of at most eight pages.");
+        }
+
+        return element.EnumerateArray().Select(item =>
+        {
+            var fields = Fields(item, "An extra page", "id", "name", "tiles");
+            return new ExtraPanelPage(
+                Text(Required(fields, "id", "An extra page"), "id"),
+                Text(Required(fields, "name", "An extra page"), "name"),
+                ParsePage(Required(fields, "tiles", "An extra page"), "extra"));
+        }).ToList();
     }
 
     private static PageLayout ParsePage(JsonElement element, string name)
@@ -581,8 +951,11 @@ public static class PanelConfigCodec
             element, "A tile",
             "id", "kind", "column", "row", "width", "height", "actionId", "label",
             "icon", "logoId", "stat", "style", "drive", "note", "appId", "appLabel",
-            "commandId", "commandLabel", "commandDetail",
-            "shortcutIds", "titleOverride", "subtitleOverride", "shortcutLabels");
+            "commandId", "commandLabel", "commandDetail", "displayId", "displayLabel",
+            "taskbarId", "taskbarLabel", "controlId", "sliderOrientation",
+            "shortcutIds", "titleOverride", "subtitleOverride", "shortcutLabels",
+            "themeAccent", "themeBackground", "themeText", "iconThemed",
+            "shortcutLogoIds", "elementOffsets");
         return new PanelTile(
             Text(Required(tile, "id", "A tile"), "id"),
             Choice(KindNames, Text(Required(tile, "kind", "A tile"), "kind"), "kind"),
@@ -610,11 +983,112 @@ public static class PanelConfigCodec
                 CommandId = OptionalText(tile, "commandId"),
                 CommandLabel = OptionalText(tile, "commandLabel"),
                 CommandDetail = OptionalText(tile, "commandDetail"),
+                DisplayId = OptionalText(tile, "displayId"),
+                DisplayLabel = OptionalText(tile, "displayLabel"),
+                TaskbarId = OptionalText(tile, "taskbarId"),
+                TaskbarLabel = OptionalText(tile, "taskbarLabel"),
+                ControlId = OptionalText(tile, "controlId"),
+                SliderOrientation = OptionalText(tile, "sliderOrientation") is { } orientation
+                    ? Choice(OrientationNames, orientation, "sliderOrientation")
+                    : null,
                 ShortcutIds = OptionalStrings(tile, "shortcutIds"),
                 TitleOverride = OptionalText(tile, "titleOverride"),
                 SubtitleOverride = OptionalText(tile, "subtitleOverride"),
                 ShortcutLabels = OptionalStrings(tile, "shortcutLabels"),
+                ThemeAccent = OptionalColour(tile, "themeAccent"),
+                ThemeBackground = OptionalColour(tile, "themeBackground"),
+                ThemeText = OptionalColour(tile, "themeText"),
+                IconThemed = !tile.TryGetValue("iconThemed", out var themed)
+                    || themed.ValueKind == JsonValueKind.Null
+                    || Bool(themed, "iconThemed"),
+                ShortcutLogoIds = ParseShortcutLogoIds(tile),
+                ElementOffsets = ParseOffsets(tile),
             });
+    }
+
+    /// <summary>A tile colour by contract: an invalid present value,
+    /// mistyped included, drops to the deck theme and never costs the
+    /// page. Validation cleans the string form.</summary>
+    private static string? OptionalColour(
+        Dictionary<string, JsonElement> fields, string name) =>
+        fields.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    /// <summary>At most four written places; an invalid entry is blank
+    /// in validation, a mistyped entry included. A longer list or a
+    /// non-list is not a document either editor wrote.</summary>
+    private static IReadOnlyList<string> ParseShortcutLogoIds(
+        Dictionary<string, JsonElement> tile)
+    {
+        if (!tile.TryGetValue("shortcutLogoIds", out var element)
+            || element.ValueKind == JsonValueKind.Null)
+        {
+            return [];
+        }
+
+        if (element.ValueKind != JsonValueKind.Array
+            || element.GetArrayLength() > PanelLayoutRules.ShortcutCount)
+        {
+            throw new Invalid("shortcutLogoIds must be a list of at most four ids.");
+        }
+
+        return element.EnumerateArray()
+            .Select(item => item.ValueKind == JsonValueKind.String
+                ? item.GetString()!
+                : string.Empty)
+            .ToList();
+    }
+
+    /// <summary>Element offsets as written: the shape is strict (an
+    /// unknown field, a mistyped axis or scale or more than the
+    /// contract's twenty-four entries refuses, as everywhere), the
+    /// meaning is tolerant in validation (unknown, duplicate,
+    /// out-of-range and default entries drop, and a grouped move from
+    /// before v0.7.5 expands). An absent or null scale is the default
+    /// size.</summary>
+    private static IReadOnlyList<ElementOffset> ParseOffsets(
+        Dictionary<string, JsonElement> tile)
+    {
+        if (!tile.TryGetValue("elementOffsets", out var element)
+            || element.ValueKind == JsonValueKind.Null)
+        {
+            return [];
+        }
+
+        if (element.ValueKind != JsonValueKind.Array
+            || element.GetArrayLength() > PanelLayoutRules.MaxElementOffsets)
+        {
+            throw new Invalid(
+                "elementOffsets must be a list of at most twenty-four offsets.");
+        }
+
+        return element.EnumerateArray().Select(item =>
+        {
+            var fields = Fields(item, "An element offset", "id", "x", "y", "scaleX", "scaleY",
+                "widthCellsCenti", "heightCellsCenti");
+            int Scale(string name) =>
+                !fields.TryGetValue(name, out var value)
+                || value.ValueKind == JsonValueKind.Null
+                    ? PanelLayoutRules.DefaultElementScalePermille
+                    : Int(value, name);
+            int? Centi(string name) =>
+                !fields.TryGetValue(name, out var value)
+                || value.ValueKind == JsonValueKind.Null
+                    ? null
+                    : Int(value, name);
+            return new ElementOffset(
+                Text(Required(fields, "id", "An element offset"), "id"),
+                Int(Required(fields, "x", "An element offset"), "x"),
+                Int(Required(fields, "y", "An element offset"), "y"),
+                Scale("scaleX"),
+                Scale("scaleY"),
+                // Both or neither, inside the page, is validation's
+                // tolerant answer: half a size drops the offset whole
+                // there, as an out-of-range scale always has.
+                Centi("widthCellsCenti"),
+                Centi("heightCellsCenti"));
+        }).ToList();
     }
 
     private static PanelSettings ParseSettings(JsonElement element)
@@ -626,7 +1100,7 @@ public static class PanelConfigCodec
             "cardCorners", "textSize", "startPage", "showHeaderBattery",
             "showHeaderPcName", "showHeaderConnection", "idleDimLevel",
             "alertThreshold", "showClockDate", "showGitHubCi", "warningColour",
-            "criticalColour");
+            "criticalColour", "startPageId", "pageCycleEnabled");
         string Word(string name) => Text(Required(s, name, "The settings"), name);
         bool Flag(string name) => Bool(Required(s, name, "The settings"), name);
         return new PanelSettings
@@ -644,6 +1118,7 @@ public static class PanelConfigCodec
             CardCorners = Word("cardCorners"),
             TextSize = Word("textSize"),
             StartPage = Word("startPage"),
+            StartPageId = OptionalText(s, "startPageId"),
             ShowHeaderBattery = Flag("showHeaderBattery"),
             ShowHeaderPcName = Flag("showHeaderPcName"),
             ShowHeaderConnection = Flag("showHeaderConnection"),
@@ -653,6 +1128,10 @@ public static class PanelConfigCodec
             ShowGitHubCi = Flag("showGitHubCi"),
             WarningColour = Word("warningColour"),
             CriticalColour = Word("criticalColour"),
+            // The one optional flag: absent is the old behaviour,
+            // present must be a real bool like every other flag.
+            PageCycleEnabled = !s.TryGetValue("pageCycleEnabled", out var cycle)
+                || Bool(cycle, "pageCycleEnabled"),
         };
     }
 

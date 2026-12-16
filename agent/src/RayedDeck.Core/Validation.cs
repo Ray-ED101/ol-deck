@@ -70,6 +70,148 @@ public static class Validation
     }
 
     /// <summary>
+    /// One <c>POST /api/v1/app-volume</c> body, strictly: an object
+    /// carrying only <c>id</c>, <c>level</c> and <c>muted</c>, each once,
+    /// where the id is an opaque session id in the exact shape the agent
+    /// issues and at least one of the other two is really set — a level
+    /// a whole number from 0 to 100, a mute a JSON boolean. Absent and
+    /// null both mean "leave that one alone". An extra or repeated
+    /// field, a process id or a path where the id belongs, a string or a
+    /// fraction where the level belongs, a number where the mute belongs,
+    /// or a body asking for no change at all is rejected rather than
+    /// interpreted. Whether a well-shaped id still names a living
+    /// session is the audio device's job, since only a fresh reading
+    /// knows.
+    /// </summary>
+    public static bool TryParseAppVolume(JsonElement body, out AppVolumeRequest? request)
+    {
+        request = null;
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in body.EnumerateObject())
+        {
+            if (property.Name is not ("id" or "level" or "muted")
+                || !fields.TryAdd(property.Name, property.Value))
+            {
+                return false;
+            }
+        }
+
+        if (!fields.TryGetValue("id", out var idValue)
+            || idValue.ValueKind != JsonValueKind.String
+            || !CustomAppRules.IsValidId(idValue.GetString()))
+        {
+            return false;
+        }
+
+        int? level = null;
+        if (fields.TryGetValue("level", out var levelValue)
+            && levelValue.ValueKind != JsonValueKind.Null)
+        {
+            if (levelValue.ValueKind != JsonValueKind.Number
+                || !levelValue.TryGetInt32(out var parsed)
+                || !IsValidVolumeLevel(parsed))
+            {
+                return false;
+            }
+
+            level = parsed;
+        }
+
+        bool? muted = null;
+        if (fields.TryGetValue("muted", out var mutedValue)
+            && mutedValue.ValueKind != JsonValueKind.Null)
+        {
+            if (mutedValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                return false;
+            }
+
+            muted = mutedValue.GetBoolean();
+        }
+
+        if (level is null && muted is null)
+        {
+            return false;
+        }
+
+        request = new AppVolumeRequest(idValue.GetString()!, level, muted);
+        return true;
+    }
+
+    /// <summary>One <c>POST /api/v1/brightness</c> body, strictly: an
+    /// object carrying only an opaque display id and a whole level
+    /// from 0 to 100. A monitor name, a device path, an extra field or
+    /// a fraction is a 400 rather than something interpreted.</summary>
+    public static bool TryParseBrightness(
+        JsonElement body, out string? id, out int level)
+    {
+        id = null;
+        level = 0;
+        if (ExactFields(body, "id", "level") is not { } fields
+            || fields["id"].ValueKind != JsonValueKind.String
+            || !CustomAppRules.IsValidId(fields["id"].GetString())
+            || fields["level"].ValueKind != JsonValueKind.Number
+            || !fields["level"].TryGetInt32(out level)
+            || !IsValidVolumeLevel(level))
+        {
+            return false;
+        }
+
+        id = fields["id"].GetString();
+        return true;
+    }
+
+    /// <summary>One <c>POST /api/v1/audio-default</c> body, strictly: an
+    /// opaque endpoint id and a kind that is exactly "output" or
+    /// "input", nothing else in the object.</summary>
+    public static bool TryParseAudioDefault(
+        JsonElement body, out string? id, out string? kind)
+    {
+        id = null;
+        kind = null;
+        if (ExactFields(body, "id", "kind") is not { } fields
+            || fields["id"].ValueKind != JsonValueKind.String
+            || !CustomAppRules.IsValidId(fields["id"].GetString())
+            || fields["kind"].ValueKind != JsonValueKind.String
+            || fields["kind"].GetString() is not ("output" or "input"))
+        {
+            return false;
+        }
+
+        id = fields["id"].GetString();
+        kind = fields["kind"].GetString();
+        return true;
+    }
+
+    /// <summary>An object's fields when they are exactly the ones named,
+    /// each once: nothing unknown, nothing missing, nothing repeated.</summary>
+    private static Dictionary<string, JsonElement>? ExactFields(
+        JsonElement body, params string[] names)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in body.EnumerateObject())
+        {
+            if (!names.Contains(property.Name)
+                || !fields.TryAdd(property.Name, property.Value))
+            {
+                return null;
+            }
+        }
+
+        return fields.Count == names.Length ? fields : null;
+    }
+
+    /// <summary>
     /// Normalizes a device name for display/storage: trims, drops control
     /// characters, caps the length, and falls back to "Android".
     /// </summary>

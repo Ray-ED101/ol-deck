@@ -250,7 +250,7 @@ public class CommandTests : IDisposable
     [Fact]
     public void ACommandTileIsCustomOnEveryPageAtTheContractSize()
     {
-        Assert.Equal(new TileLimits(8, 8, 24, 16), PanelLayoutRules.Limits(TileKind.Command));
+        Assert.Equal(new TileLimits(8, 8, 48, 24), PanelLayoutRules.Limits(TileKind.Command));
         Assert.Equal((12, 12), PanelLayoutRules.DefaultSize(TileKind.Command));
         foreach (var page in Enum.GetValues<PanelPage>())
         {

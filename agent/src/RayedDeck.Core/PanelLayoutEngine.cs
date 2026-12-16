@@ -10,16 +10,27 @@ public enum MoveKind
 
 /// <summary>
 /// One drag's outcome. <see cref="Layout"/> is the page as it would be,
-/// for a move or a swap, and null for a refusal. A swap names the other
-/// tile; <see cref="Reflowed"/> is true only for the one bounded exception
-/// to "nothing else moves": a contiguous row or column band whose cards
-/// between the two shifted to make the trade fit.
+/// for a move or a swap, and null for a refusal. A swap names every tile
+/// the dragged one traded with in <see cref="ClusterIds"/>, in reading
+/// order — one for an ordinary swap, several when a big tile swapped
+/// with a cluster of small ones — and <see cref="OtherId"/> stays the
+/// first of them, as it always has. <see cref="Reflowed"/> is true only
+/// for the one bounded exception to "nothing else moves": a contiguous
+/// row or column band whose cards between the two shifted to make the
+/// trade fit.
 /// </summary>
 public sealed record MoveResult(
     MoveKind Kind, PageLayout? Layout, string? OtherId = null, bool Reflowed = false)
 {
+    public IReadOnlyList<string> ClusterIds { get; init; } = [];
+
     public static MoveResult Invalid { get; } = new(MoveKind.Invalid, null);
 }
+
+/// <summary>What a typed tile size would do, decided before anything
+/// changes: the page as it would be, or no page and the plain reason
+/// the layout was left exactly as it was.</summary>
+public sealed record TileSizeResult(PageLayout? Layout, string? Message = null);
 
 /// <summary>
 /// The editor's geometry, the phone's engine mirrored rule for rule —
@@ -41,15 +52,28 @@ public static class PanelLayoutEngine
     /// one at the edge (its centre could never get there) and a glancing
     /// overlap is still just a snap-back.
     ///
-    /// The search is deliberately small and deterministic. First the two
-    /// cards alone: every placement of the dragged card that lands in the
-    /// target's old area, and of the target in the dragged card's, that
-    /// touches nobody else, nearest the area it is trading into. If the
-    /// two alone cannot, the one clean exception is a contiguous band:
-    /// cards sharing a row and height, or a column and width, with no gaps
-    /// between the two, trade order and repack in the same span. Anything
-    /// else is invalid: no push cascade, no compaction, no resizing in
-    /// secret, and empty space is preserved.
+    /// The search is deliberately small and deterministic. A big card
+    /// dropped over several smaller ones can trade with the whole cluster:
+    /// the small cards take its old rectangle, in their own arrangement
+    /// where that fits, and it takes their place, nobody outside the
+    /// cluster touched. Otherwise the two cards alone: every placement of
+    /// the dragged card that lands in the target's old area, and of the
+    /// target in the dragged card's, that touches nobody else, nearest
+    /// the area it is trading into. If the two alone cannot, the one clean
+    /// exception is a contiguous band: cards sharing a row and height, or
+    /// a column and width, with no gaps between the two, trade order and
+    /// repack in the same span.
+    ///
+    /// One ordering point, on purpose. A drag the band already handled
+    /// before cluster swaps existed still reflows: Media dragged across
+    /// the shipped bottom row covers both Shortcuts and Volume whole, so a
+    /// cluster tried first would quietly change a trade the editor has
+    /// always made one way (Volume, then Shortcuts, then Media) into
+    /// another. So the order is an empty move, then that reflow where the
+    /// two cards alone could not fit and the band could, then the cluster,
+    /// then the two cards, then refusal. Anything else is invalid: no push
+    /// cascade, no compaction, no resizing in secret, and empty space is
+    /// preserved.
     /// </summary>
     public static MoveResult MoveTile(PageLayout layout, string id, GridRect proposed)
     {
@@ -75,20 +99,172 @@ public static class PanelLayoutEngine
             return new MoveResult(MoveKind.Moved, Replace(layout, tile with { Rect = target }));
         }
 
-        if (SwapTarget(target, hit) is not { } other)
+        // No single target is not the end of it: a glancing cover of one
+        // huge neighbour can outscore the small tiles a cluster is made
+        // of, so the cluster is asked either way.
+        var other = SwapTarget(target, hit);
+        var two = other is null ? null : TwoCardSwap(layout, tile, other);
+        if (other is not null && two is null
+            && BandReflow(layout, tile, other) is { } reflowed)
         {
-            return MoveResult.Invalid;
+            return new MoveResult(MoveKind.Swapped, reflowed, other.Id, Reflowed: true)
+            {
+                ClusterIds = [other.Id],
+            };
         }
 
-        if (TwoCardSwap(layout, tile, other) is { } swapped)
+        if (ClusterSwap(layout, tile, target, hit) is { } cluster)
         {
-            return new MoveResult(MoveKind.Swapped, swapped, other.Id);
+            return new MoveResult(MoveKind.Swapped, cluster.Layout, cluster.ClusterIds[0])
+            {
+                ClusterIds = cluster.ClusterIds,
+            };
         }
 
-        return BandReflow(layout, tile, other) is { } reflowed
-            ? new MoveResult(MoveKind.Swapped, reflowed, other.Id, Reflowed: true)
+        return other is not null && two is not null
+            ? new MoveResult(MoveKind.Swapped, two, other.Id) { ClusterIds = [other.Id] }
             : MoveResult.Invalid;
     }
+
+    /// <summary>
+    /// One big tile traded with several small ones, or null.
+    ///
+    /// The cluster is what the drag plainly means: every tile the proposed
+    /// rectangle covers at least half of, each strictly smaller than the
+    /// dragged tile, at least two of them. A neighbour only glancingly
+    /// covered is not swallowed, and neither is a tile the dragged one's
+    /// own size or bigger — that is an ordinary swap's business. So the
+    /// drag has to cover at least half of each small tile it wants; a
+    /// cluster spread wider than that reach is refused rather than guessed
+    /// at.
+    ///
+    /// The small tiles must fit entirely inside the dragged tile's old
+    /// rectangle, at their exact sizes: first as a rigid group, their
+    /// relative arrangement and the gaps in it preserved, the group's
+    /// bounding box aligned to the old rectangle's top-left, when the box
+    /// fits; otherwise a deterministic backtracking pack, tiles in reading
+    /// order and positions in reading order, so the same drag always lands
+    /// the same way on the phone and the PC. The big tile then takes a
+    /// placement of its exact size that overlaps the cluster's bounding
+    /// box — the place it is trading into — touches nobody outside the
+    /// cluster and does not overlap the small tiles' new rectangles,
+    /// nearest that box by the same placement cost an ordinary swap uses.
+    /// No fit on either side is no cluster swap: nothing is pushed, shrunk
+    /// or moved in secret to make one.
+    /// </summary>
+    private static (PageLayout Layout, List<string> ClusterIds)? ClusterSwap(
+        PageLayout layout, PanelTile tile, GridRect proposed, List<PanelTile> hit)
+    {
+        var cluster = hit
+            .Where(t => Area(t.Rect) < Area(tile.Rect)
+                && OverlapArea(proposed, t.Rect) * 2 >= Area(t.Rect))
+            .OrderBy(t => t.Rect.Row)
+            .ThenBy(t => t.Rect.Column)
+            .ThenBy(t => t.Id, StringComparer.Ordinal)
+            .ToList();
+        if (cluster.Count < 2)
+        {
+            return null;
+        }
+
+        var left = cluster.Min(t => t.Rect.Column);
+        var top = cluster.Min(t => t.Rect.Row);
+        var box = new GridRect(
+            left,
+            top,
+            cluster.Max(t => t.Rect.Right) - left,
+            cluster.Max(t => t.Rect.Bottom) - top);
+        var old = tile.Rect;
+        Dictionary<string, GridRect>? smalls;
+        if (box.Width <= old.Width && box.Height <= old.Height)
+        {
+            smalls = cluster.ToDictionary(
+                small => small.Id,
+                small => small.Rect with
+                {
+                    Column = old.Column + small.Rect.Column - box.Column,
+                    Row = old.Row + small.Rect.Row - box.Row,
+                },
+                StringComparer.Ordinal);
+        }
+        else
+        {
+            smalls = PackCluster(cluster, old);
+        }
+
+        if (smalls is null)
+        {
+            return null;
+        }
+
+        var rest = layout.Tiles
+            .Where(t => t.Id != tile.Id && !smalls.ContainsKey(t.Id)).ToList();
+        var places = Placements(old, box, rest)
+            .Where(place => smalls.Values.All(small => !small.Overlaps(place.Rect)))
+            .ToList();
+        if (places.Count == 0)
+        {
+            return null;
+        }
+
+        var rect = places[0].Rect;
+        var next = new PageLayout(layout.Tiles.Select(t => t.Id == tile.Id
+            ? t with { Rect = rect }
+            : smalls.TryGetValue(t.Id, out var small) ? t with { Rect = small } : t).ToList());
+        return (next, cluster.Select(t => t.Id).ToList());
+    }
+
+    /// <summary>The cluster packed inside <paramref name="old"/> by
+    /// backtracking, or null: tiles in the reading order they arrived in,
+    /// each tried at every cell of the old rectangle in reading order, so a
+    /// greedy first fit that strands a later tile is undone and the next
+    /// arrangement tried. An area the old rectangle cannot hold is refused
+    /// before the search starts, which with the kinds' minimum sizes keeps
+    /// a drag preview cheap.</summary>
+    private static Dictionary<string, GridRect>? PackCluster(
+        List<PanelTile> cluster, GridRect old)
+    {
+        if (cluster.Sum(t => Area(t.Rect)) > Area(old))
+        {
+            return null;
+        }
+
+        var placed = new List<(string Id, GridRect Rect)>();
+        bool Place(int index)
+        {
+            if (index == cluster.Count)
+            {
+                return true;
+            }
+
+            var small = cluster[index];
+            for (var row = old.Row; row <= old.Bottom - small.Rect.Height; row++)
+            {
+                for (var column = old.Column; column <= old.Right - small.Rect.Width; column++)
+                {
+                    var rect = new GridRect(column, row, small.Rect.Width, small.Rect.Height);
+                    if (placed.All(p => !p.Rect.Overlaps(rect)))
+                    {
+                        placed.Add((small.Id, rect));
+                        if (Place(index + 1))
+                        {
+                            return true;
+                        }
+
+                        placed.RemoveAt(placed.Count - 1);
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        return Place(0)
+            ? placed.ToDictionary(p => p.Id, p => p.Rect, StringComparer.Ordinal)
+            : null;
+    }
+
+    private static int Area(GridRect rect) => rect.Width * rect.Height;
 
     /// <summary>The tile a drag is dropping on: the greatest covered area,
     /// at least half of the smaller card, ties settled in reading order so
@@ -312,6 +488,76 @@ public static class PanelLayoutEngine
         }
 
         return Replace(layout, tile with { Rect = rect });
+    }
+
+    /// <summary>
+    /// A custom size typed in grid cells, applied exactly or not at all.
+    ///
+    /// The corner drag clamps, because a mouse asks roughly; a typed size
+    /// is a precise ask, so this never does: the numbers must be whole
+    /// cells, at least the kind's minimum, and the rectangle they make at
+    /// the tile's current position must stay on the 48 by 24 page and touch
+    /// nobody — edge contact included, so an exact fit against a neighbour
+    /// or the page edge applies. Anything else is refused with the reason,
+    /// and the layout is left exactly as it was rather than quietly given
+    /// the nearest size that fitted.
+    /// </summary>
+    public static TileSizeResult ApplyTileSize(
+        PageLayout layout, string id, string widthText, string heightText)
+    {
+        if (layout.Tile(id) is not { } tile)
+        {
+            return new TileSizeResult(null, "That tile is no longer on this page.");
+        }
+
+        if (TileSizeNumber(widthText) is not { } width
+            || TileSizeNumber(heightText) is not { } height)
+        {
+            return new TileSizeResult(
+                null, "Enter whole numbers for width and height, in grid cells.");
+        }
+
+        var limits = PanelLayoutRules.Limits(tile.Kind);
+        if (width < limits.MinWidth || height < limits.MinHeight)
+        {
+            return new TileSizeResult(null,
+                $"Too small — this tile needs at least {limits.MinWidth} × {limits.MinHeight} cells.");
+        }
+
+        var rect = tile.Rect with { Width = width, Height = height };
+        if (width > limits.MaxWidth || height > limits.MaxHeight || !rect.InsideGrid)
+        {
+            return new TileSizeResult(null,
+                $"That size runs past the edge of the {PanelLayoutRules.Columns} × {PanelLayoutRules.Rows} page from here.");
+        }
+
+        return layout.Tiles.Any(t => t.Id != id && t.Rect.Overlaps(rect))
+            ? new TileSizeResult(null,
+                "That size would overlap a neighbouring tile. "
+                + "Move this tile, or move or shrink the neighbour first.")
+            : new TileSizeResult(Replace(layout, tile with { Rect = rect }));
+    }
+
+    /// <summary>One typed cell count: plain digits, spaces around them
+    /// forgiven, and nothing else — no sign, no decimal point, no letters.
+    /// A number far past the page is held at a value still far past it, so a
+    /// field full of digits is the same honest refusal rather than an
+    /// overflow.</summary>
+    private static int? TileSizeNumber(string text)
+    {
+        var digits = text.Trim();
+        if (digits.Length == 0 || digits.Any(c => c is < '0' or > '9'))
+        {
+            return null;
+        }
+
+        var value = 0;
+        foreach (var digit in digits)
+        {
+            value = Math.Min(1000, value * 10 + (digit - '0'));
+        }
+
+        return value;
     }
 
     public static PageLayout RemoveTile(PageLayout layout, string id) =>

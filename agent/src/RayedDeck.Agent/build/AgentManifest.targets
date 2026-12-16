@@ -1,0 +1,107 @@
+<Project>
+  <!--
+    The flavor's manifest, really in the executable, or no build.
+
+    This is the bug that shipped an Admin agent running at medium
+    integrity, found on the real PC on 2026-12-16: the Admin copy was
+    launched, no administrator prompt appeared, and the log said
+    admin=false. The csproj, the publish profile and CI were all
+    right — AgentFlavor=Admin renames the assembly and swaps
+    ApplicationManifest to app.admin.manifest, and CI cleans between
+    flavors — and none of it mattered, because of how the Windows
+    App SDK merges manifests for a self-contained unpackaged app.
+    Its CreateWinRTRegistration target merges the registration-free
+    WinRT manifest with $(ApplicationManifest) into one fixed
+    intermediate, obj/.../Manifests/app.manifest, and points
+    ApplicationManifest at that. The merged file is in no FileWrites,
+    so Clean does not remove it; and the target is incremental on
+    timestamps alone, Inputs being the project, the user manifest and
+    the fragments. Publishing normal first leaves a merged asInvoker
+    manifest newer than every checkout file, so the Admin publish —
+    whose only changed input is which manifest file is named, an
+    older file — is judged up to date, the merge is skipped, and the
+    renamed Admin executable embeds the non-admin manifest whole.
+    The same trap waits in the other order, and for the publish
+    profiles on a PC.
+
+    So, in the repository rather than in any one workflow: a merged
+    manifest carrying the other flavor's level is discarded before
+    the merge is judged (a missing output is never up to date), and
+    the merged manifest, the built executable and the published
+    executable are each read back and failed by name if the level is
+    not this flavor's. CI needs no extra step and cannot forget one;
+    a green publish of either flavor is itself the verification.
+  -->
+  <UsingTask TaskName="AgentManifestCheck"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <FilePath ParameterType="System.String" Required="true" />
+      <ExpectedLevel ParameterType="System.String" Required="true" />
+      <What ParameterType="System.String" Required="true" />
+      <DiscardIfWrong ParameterType="System.Boolean" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Class" Language="cs" Source="$(MSBuildThisFileDirectory)AgentManifestTask.cs" />
+    </Task>
+  </UsingTask>
+
+  <!-- Settled inside a target, not at import: AgentFlavor may arrive
+       from a publish profile as well as the command line, and the
+       intermediate path is only known once the SDK targets load. -->
+  <Target Name="OlDeckManifestProperties">
+    <PropertyGroup>
+      <OlDeckExpectedExecutionLevel>asInvoker</OlDeckExpectedExecutionLevel>
+      <OlDeckExpectedExecutionLevel Condition="'$(AgentFlavor)' == 'Admin'">requireAdministrator</OlDeckExpectedExecutionLevel>
+      <!-- The Windows App SDK's one merged manifest, the same path
+           for both flavors; see the note above. -->
+      <OlDeckMergedManifest>$(IntermediateOutputPath)Manifests\app.manifest</OlDeckMergedManifest>
+    </PropertyGroup>
+  </Target>
+
+  <!-- Before GetNewAppManifestValues, which CreateWinRTRegistration
+       depends on: dependencies run before MSBuild judges that target
+       up to date, so discarding the other flavor's merged manifest
+       here is what makes the merge run again from this flavor's. A
+       hook on the merge target itself would be too late to count. -->
+  <Target Name="DiscardStaleOlDeckManifest"
+          BeforeTargets="GetNewAppManifestValues"
+          DependsOnTargets="OlDeckManifestProperties">
+    <AgentManifestCheck FilePath="$(OlDeckMergedManifest)"
+                        ExpectedLevel="$(OlDeckExpectedExecutionLevel)"
+                        What="The merged manifest"
+                        DiscardIfWrong="true" />
+  </Target>
+
+  <!-- AfterTargets runs even where the merge was skipped as up to
+       date, which is exactly the case that must not pass unread. -->
+  <Target Name="VerifyOlDeckMergedManifest"
+          AfterTargets="CreateWinRTRegistration"
+          DependsOnTargets="OlDeckManifestProperties"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <AgentManifestCheck FilePath="$(OlDeckMergedManifest)"
+                        ExpectedLevel="$(OlDeckExpectedExecutionLevel)"
+                        What="The merged manifest" />
+  </Target>
+
+  <!-- The executable itself, built and then published: the merged
+       manifest being right is not the claim, the file a person
+       double-clicks asking Windows for the right rights is. -->
+  <Target Name="VerifyOlDeckExecutableManifest"
+          AfterTargets="Build"
+          DependsOnTargets="OlDeckManifestProperties"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <AgentManifestCheck FilePath="$(OutputPath)$(AssemblyName).exe"
+                        ExpectedLevel="$(OlDeckExpectedExecutionLevel)"
+                        What="The built $(AssemblyName).exe" />
+  </Target>
+
+  <Target Name="VerifyOlDeckPublishedManifest"
+          AfterTargets="Publish"
+          DependsOnTargets="OlDeckManifestProperties"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <AgentManifestCheck FilePath="$([MSBuild]::NormalizeDirectory('$(PublishDir)'))$(AssemblyName).exe"
+                        ExpectedLevel="$(OlDeckExpectedExecutionLevel)"
+                        What="The published $(AssemblyName).exe" />
+  </Target>
+</Project>

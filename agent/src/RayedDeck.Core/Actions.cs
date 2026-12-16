@@ -88,6 +88,20 @@ public static class DeckActions
 
     public static bool IsTileAction(string? id) => TileAction(id) is not null;
 
+    /// <summary>The fixed actions that launch an app, as opposed to a
+    /// control of the PC itself. These are the ones a tile lights while
+    /// the app runs and closes gracefully on a second tap, where the
+    /// app's running state can be read reliably; mute, lock, sleep,
+    /// display-off and the media keys have no app to close and keep
+    /// doing exactly what they did.</summary>
+    public static IReadOnlyList<string> AppIds { get; } =
+    [
+        Chrome, Brave, Edge, VsCode, Files, Premiere, Photoshop, Notepad,
+        Calculator, TaskManager, Settings,
+    ];
+
+    public static bool IsApp(string? id) => id is not null && AppIds.Contains(id);
+
     /// <summary>The three media controls. These go to the media session
     /// rather than the shortcut launcher, because they have to reach the
     /// selected session and no other; after one succeeds the cached media

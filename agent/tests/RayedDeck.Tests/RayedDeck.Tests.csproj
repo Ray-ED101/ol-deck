@@ -14,5 +14,9 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\RayedDeck.Core\RayedDeck.Core.csproj" />
+    <!-- The RAS layouts alone, linked so their sizes and offsets are
+         asserted on any platform; the calls in the file are never made
+         by a test, and layout proof is not Windows runtime proof. -->
+    <Compile Include="..\..\src\RayedDeck.Agent\RasNative.cs" Link="RasNative.cs" />
   </ItemGroup>
 </Project>

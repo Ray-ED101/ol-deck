@@ -40,7 +40,8 @@ public static class StartupCommand
     /// for the web host.</summary>
     public static string[] WithoutOwnArguments(string[] args) =>
         args.Where(a => !string.Equals(a, TrayArgument, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(a, QuitArgument, StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(a, QuitArgument, StringComparison.OrdinalIgnoreCase)
+            && !ModeSwitchRules.IsOwnArgument(a))
             .ToArray();
 
     /// <summary>The Run-key command for this executable: the path quoted
